@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from analysis import features
+from analysis import episodes, features
 from analysis.room_model import RoomModel, learn, rooms
 from config import settings
 
@@ -222,6 +222,23 @@ def _run(db, now=None, relearn_days=14):
         states[name]["has_prior"] = profile is not None
         out["rooms"][name] = states[name]
         db.add_predictions(forecast_rows(models[name], states[name], now, profile))
+
+    # The ground-truth loop. This used to hang off the dashboard's button alone,
+    # which meant detection happened only when somebody happened to open a web page
+    # and click - and the pass that re-estimates everything from labels ran five
+    # minutes apart regardless. Detection belongs here, after the re-fit, because the
+    # thresholds it uses are the parameters the loop above just measured.
+    #
+    # It is wrapped because this function's contract is that it never raises on thin
+    # data: a detector failing is worth recording, not worth losing the display and
+    # the forecast over.
+    try:
+        window = episodes.lookback_days(db, now)
+        kept, found = episodes.detect(db, days=window, now=now)
+        out["episodes"] = {"kept": kept, "found": found,
+                           "window_days": round(window, 2)}
+    except Exception as exc:                                  # noqa: BLE001
+        out["episodes"] = {"error": f"{type(exc).__name__}: {exc}"}
 
     focus = active_room(db, names, quiet)
     if focus is None:

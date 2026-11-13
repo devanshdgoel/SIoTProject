@@ -40,6 +40,9 @@ import pandas as pd
 from analysis import features
 
 MIN_EPISODE_S = 900          # shorter than this and there is nothing to confirm
+MIN_LOOKBACK_DAYS = 3        # always re-examine the recent past; the model has moved
+MAX_LOOKBACK_DAYS = 30       # a cold start should not rescan the whole archive at once
+RESCAN_OVERLAP_S = 6 * 3600  # so an episode is never cut in half by the window edge
 COOK_CO2_PPM_H = 150.0       # all three must be rising together
 COOK_TEMP_C_H = 0.8
 COOK_RH_PCT_H = 1.5
@@ -173,12 +176,43 @@ def detect_cooking(db, location, co2, start, end):
     return out
 
 
-def detect(db, days=3, now=None):
-    """Run every detector over every room and store what has not been judged already."""
+def lookback_days(db, now, min_days=MIN_LOOKBACK_DAYS, max_days=MAX_LOOKBACK_DAYS):
+    """How far back the next pass should look: far enough to cover what nobody has.
+
+    A fixed three-day window was a bug, and a quiet one. Detection only ever ran when
+    the dashboard button was pressed, and it only ever looked at the last three days,
+    so a week in which nobody pressed it was a week that was never offered for
+    confirmation - and never could be, because the next run could not reach back that
+    far. Labels are not cosmetic: they turn c_out from a low-percentile guess into an
+    observation, place a decay on the right side of the sealed split, and give the
+    source term its headcount. The loop was starving those three estimates while every
+    indicator said the system was healthy.
+
+    So the window reaches back to the last time a detector LOOKED, plus an overlap so
+    that an episode straddling the boundary is seen whole, with a floor (the model
+    itself has moved since, and the recent past deserves re-reading through it) and a
+    cap (a first run should not sweep the entire archive in one pass).
+    """
+    last = db.last_episode_detection()
+    if last is None:
+        return float(max_days)
+    span = (now - last + RESCAN_OVERLAP_S) / 86400.0
+    return float(min(max_days, max(min_days, span)))
+
+
+def detect(db, days=None, now=None):
+    """Run every detector over every room and store what has not been judged already.
+
+    `days=None` means "work it out" - see `lookback_days`. An explicit number is
+    honoured, which is what the dashboard's button passes when the user asks for a
+    particular stretch. Re-scanning is safe either way: `add_episodes` is idempotent
+    on (location, kind, start_ts) and never overwrites a row that has been judged.
+    """
     from analysis.room_model import RoomModel, rooms
 
     now = int(time.time()) if now is None else int(now)
-    start = now - days * 86400
+    days = lookback_days(db, now) if days is None else float(days)
+    start = int(now - days * 86400)
     found = []
     for location in rooms(db):
         model = RoomModel(db, location)

@@ -453,6 +453,16 @@ class Database:
                 kept += 1
         return kept
 
+    def last_episode_detection(self):
+        """When a detector last looked at the record, or None if one never has.
+
+        This is the anchor for how far back the next pass scans. It is the detection
+        time rather than the episode time deliberately: what matters is the last
+        moment somebody was LOOKING, not the last moment something happened."""
+        with self.conn() as c:
+            row = c.execute("SELECT MAX(detected_at) t FROM episodes").fetchone()
+        return None if row is None or row["t"] is None else int(row["t"])
+
     def episodes(self, verdict="__open__", limit=50, since=None):
         """Detections, newest first. By default only those nobody has judged yet."""
         q, args = "SELECT * FROM episodes WHERE 1=1", []

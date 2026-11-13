@@ -458,7 +458,11 @@ def make_handler(db, collectors):
                                             "strictness": out.get("strictness")})
                 if u.path == "/api/episodes/detect":
                     from analysis import episodes
-                    kept, found = episodes.detect(db, days=int(body.get("days", 3)))
+                    # No default of 3 any more: absent means "work out how far back
+                    # nobody has looked", which is what the analysis pass uses too.
+                    asked = body.get("days")
+                    kept, found = episodes.detect(
+                        db, days=(float(asked) if asked else None))
                     return self._send(200, {"stored": kept, "detected": found})
                 if u.path == "/api/episodes/verdict":
                     try:

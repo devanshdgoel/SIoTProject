@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from analysis import analysis_human, features
+from analysis import analysis_human, episodes, features
 from analysis.room_model import (RoomModel, _marginal, _uncertainty, classify,
                                  learn, reject_inconsistent, split_point)
 from collectors.base import CollectResult, Observation
@@ -623,6 +623,73 @@ def test_the_detector_finds_a_night_in_the_bedroom(db):
                                       co2, now - 86400, now)
     assert found, "a six-hour climb should be reported as somebody being there"
     assert found[0]["end_ts"] - found[0]["start_ts"] > 3 * 3600
+
+
+# --- the ground-truth loop -----------------------------------------------------
+#
+# The bug these cover: `detect` was reachable from exactly one place, the dashboard's
+# button, and it only ever looked three days back. Nobody pressed the button for a
+# week, so a week of window openings and occupied nights was never offered for
+# confirmation - and could never be, because the window could not reach them. Labels
+# feed c_out, the sealed/ventilated split and the source term, so the loop was
+# starving three estimates while every health indicator read fine.
+
+def test_a_detection_gap_is_covered_rather_than_skipped_past(db):
+    """The window reaches back to the last time a detector LOOKED, not a constant."""
+    now = int(time.time())
+    db.add_episodes([{"location": "bedroom", "kind": "window", "value": "open",
+                      "start_ts": now - 9 * 86400, "end_ts": now - 9 * 86400 + 3600,
+                      "confidence": 0.8, "evidence": "{}",
+                      "detected_at": now - 9 * 86400}])
+    assert episodes.lookback_days(db, now) > 9, "the nine-day gap was not covered"
+
+
+def test_the_window_still_re_reads_the_recent_past(db):
+    """A detector that ran an hour ago does not get a one-hour window: the model it
+    is comparing against has moved since, so the recent past deserves re-reading."""
+    now = int(time.time())
+    db.add_episodes([{"location": "bedroom", "kind": "window", "value": "open",
+                      "start_ts": now - 3600, "end_ts": now - 1800, "confidence": 0.8,
+                      "evidence": "{}", "detected_at": now - 3600}])
+    assert episodes.lookback_days(db, now) == episodes.MIN_LOOKBACK_DAYS
+
+
+def test_a_long_silence_is_capped_rather_than_sweeping_the_archive(db):
+    now = int(time.time())
+    db.add_episodes([{"location": "bedroom", "kind": "window", "value": "open",
+                      "start_ts": now - 400 * 86400, "end_ts": now - 400 * 86400 + 3600,
+                      "confidence": 0.8, "evidence": "{}",
+                      "detected_at": now - 400 * 86400}])
+    assert episodes.lookback_days(db, now) == episodes.MAX_LOOKBACK_DAYS
+
+
+def test_a_first_run_looks_as_far_back_as_it_is_allowed(db):
+    assert episodes.lookback_days(db, int(time.time())) == episodes.MAX_LOOKBACK_DAYS
+
+
+def test_the_analysis_pass_detects_without_anyone_pressing_a_button(db):
+    """The fix itself. Detection has to happen on the pass that re-estimates from
+    labels, not only when a web page is open."""
+    simulate(db, days=3)
+    out = analysis_human.run(db, now=T0 + 3 * 86400)
+    assert "episodes" in out, "the analysis pass still does not detect anything"
+    assert "error" not in out["episodes"], out["episodes"]
+    assert out["episodes"]["found"] > 0
+    assert out["episodes"]["window_days"] >= episodes.MIN_LOOKBACK_DAYS
+
+
+def test_a_broken_detector_does_not_take_the_display_down(monkeypatch, db):
+    """`run` promises never to raise on thin data. A detector is not worth losing the
+    forecast and the display over - but the failure must be recorded, not swallowed."""
+    simulate(db, days=3)
+
+    def explode(*a, **kw):
+        raise ValueError("sensor channel missing")
+
+    monkeypatch.setattr(episodes, "detect", explode)
+    out = analysis_human.run(db, now=T0 + 3 * 86400)
+    assert out["decision"] is not None, "a failed detector cost us the display"
+    assert "sensor channel missing" in out["episodes"]["error"]
 
 
 # ---------------------------------------------------------------- standardised fits
