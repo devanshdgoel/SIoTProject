@@ -233,7 +233,18 @@ class HttpBackend:
     pressure_hpa lets the node pressure-compensate the sensor; display is the newest
     display_log row, which the node with the OLED renders (null until one exists)."""
 
-    MAX_AGE_S, MAX_FUTURE_S = 3 * 86400, 300
+    # This window has to be WIDER than the deepest backlog the node can hold, and it
+    # was not. The node keeps readings in flash for weeks, then uploads them; a batch
+    # this host refuses twice the firmware deliberately drops, saying so loudly,
+    # because a queue cannot stall for ever on readings nobody will store. So an
+    # acceptance window shorter than the node's memory does not merely reject old
+    # data, it destroys it - and the node is doing exactly what it was told.
+    #
+    # The node's flash holds 900,000 bytes of fixed-size readings at one a minute,
+    # which is several weeks. Thirty days covers that under any struct packing while
+    # still refusing what this check exists to refuse: a node that boots with its
+    # clock at 1970 and reports readings before NTP has answered.
+    MAX_AGE_S, MAX_FUTURE_S = 30 * 86400, 300
 
     def __init__(self, db=None, port=None, token=None):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

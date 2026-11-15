@@ -93,7 +93,7 @@ def test_http_ingest_roundtrip_auth_and_validation(db):
     now = int(time.time()) // 60 * 60
     good = {"ts": now, "co2": 900, "co2_max": 950, "t": 21.5, "rh": 48, "n": 12}
     batch = {"readings": [good, {**good, "ts": now - 60, "n": 3},
-                          {**good, "ts": now - 10 * 86400},          # too old
+                          {**good, "ts": now - 60 * 86400},          # too old
                           {**good, "co2": 0}]}                        # sensor fault
     assert requests.post(url, json=batch).status_code == 401
     assert requests.post(url, headers={"X-Auth-Token": "wrong"}, json=batch).status_code == 401
@@ -232,23 +232,48 @@ def test_two_nodes_posting_at_once_both_land_in_their_own_room(db):
     b.server.shutdown()
 
 
-def test_a_full_48_hour_backlog_is_accepted_batch_after_batch(db):
-    """What happens when the laptop sleeps: the node holds up to 48 h and uploads it
-    all on waking. Nothing in that window may be rejected as too old."""
+def test_the_window_outlasts_everything_the_node_can_hold(db):
+    """The coupling that cost 59 readings, asserted rather than assumed.
+
+    The firmware drops a batch this host refuses twice. That makes the host's
+    acceptance window an upper bound on how long an outage can last before the node
+    starts destroying the only copy - so the window must exceed the node's flash
+    depth, which is 900,000 bytes of one-a-minute readings, about 26 days at 24
+    bytes each. If someone narrows this constant, this test says what it breaks."""
+    assert scd40.HttpBackend.MAX_AGE_S >= 26 * 86400
+
+    # and it still refuses what it is for: a pre-NTP clock reading 1970
+    import time, requests
+    b = scd40.HttpBackend(db, port=0, token="secret")
+    url, hdr = f"http://127.0.0.1:{b.port}/ingest", {"X-Auth-Token": "secret"}
+    r = requests.post(url, headers=hdr, json={
+        "device": "esp32-2", "room": "bedroom",
+        "readings": [{"ts": 60, "co2": 800, "co2_max": 820, "t": 21.0,
+                      "rh": 50, "n": 12}]})
+    assert r.json()["accepted"] == 0, "a 1970 timestamp was stored"
+    b.server.shutdown()
+
+
+def test_a_three_week_backlog_is_accepted_batch_after_batch(db):
+    """What happens after a long outage: the node holds weeks in flash and uploads it
+    all at once. Nothing it can still be holding may be rejected as too old.
+
+    Three weeks rather than 48 hours, because 48 hours was never the limit of what
+    the node could keep - it was only the limit of what this host would take."""
     import time, requests
     b = scd40.HttpBackend(db, port=0, token="secret")
     url, hdr = f"http://127.0.0.1:{b.port}/ingest", {"X-Auth-Token": "secret"}
     now = int(time.time()) // 60 * 60
-    oldest = now - 2880 * 60                                  # exactly the buffer depth
+    oldest = now - 21 * 1440 * 60                             # three weeks back
     total = 0
-    for start in range(0, 2880, 30):                          # as the firmware sends it
+    for start in range(0, 21 * 1440, 30):                     # as the firmware sends it
         batch = [{"ts": oldest + (start + i) * 60, "co2": 800, "co2_max": 820,
                   "t": 21.0, "rh": 50, "n": 12} for i in range(30)]
         total += requests.post(url, headers=hdr,
                                json={"device": "esp32-2", "room": "bedroom",
                                      "readings": batch}).json()["accepted"]
-    assert total == 2880                                      # not one reading refused
-    assert len(b.drain()) == 2880
+    assert total == 21 * 1440                                 # not one reading refused
+    assert len(b.drain()) == 21 * 1440
     b.server.shutdown()
 
 
