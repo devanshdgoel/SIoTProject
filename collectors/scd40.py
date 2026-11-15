@@ -240,10 +240,10 @@ class HttpBackend:
     # acceptance window shorter than the node's memory does not merely reject old
     # data, it destroys it - and the node is doing exactly what it was told.
     #
-    # The node's flash holds 900,000 bytes of fixed-size readings at one a minute,
-    # which is several weeks. Thirty days covers that under any struct packing while
-    # still refusing what this check exists to refuse: a node that boots with its
-    # clock at 1970 and reports readings before NTP has answered.
+    # The node's flash holds 900,000 bytes of 44-byte readings at one a minute, which
+    # is 20,454 of them, or about 14 days. Thirty days clears that with room for the
+    # struct to grow, while still refusing what this check exists to refuse: a node
+    # that boots with its clock at 1970 and reports readings before NTP answered.
     MAX_AGE_S, MAX_FUTURE_S = 30 * 86400, 300
 
     def __init__(self, db=None, port=None, token=None):

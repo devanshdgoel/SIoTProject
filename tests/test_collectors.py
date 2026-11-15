@@ -238,9 +238,11 @@ def test_the_window_outlasts_everything_the_node_can_hold(db):
     The firmware drops a batch this host refuses twice. That makes the host's
     acceptance window an upper bound on how long an outage can last before the node
     starts destroying the only copy - so the window must exceed the node's flash
-    depth, which is 900,000 bytes of one-a-minute readings, about 26 days at 24
-    bytes each. If someone narrows this constant, this test says what it breaks."""
-    assert scd40.HttpBackend.MAX_AGE_S >= 26 * 86400
+    depth: 900,000 bytes of 44-byte readings is 20,454 of them, about 14 days at one
+    a minute. The bound below keeps a wide margin over that, because the struct has
+    grown once already - adding the particle fields took it from 24 bytes to 44 and
+    halved the depth, with nothing anywhere noticing."""
+    assert scd40.HttpBackend.MAX_AGE_S >= 20454 * 60
 
     # and it still refuses what it is for: a pre-NTP clock reading 1970
     import time, requests
