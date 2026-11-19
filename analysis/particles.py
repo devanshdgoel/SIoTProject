@@ -661,8 +661,7 @@ def air_trade(db, location, minutes=60, now=None):
     rows = []
     for name, lam, basis in __import__("analysis.ventilation", fromlist=["options"]).options(
             model, _forecast_at(db, "wind_ms", now)):
-        if lam is None:
-            rows.append({"option": name, "basis": basis, "unmeasured": True})
+        if lam is None:                      # no configuration reports None any more
             continue
         # CO2: the room's own source against the air change
         steady_co2 = model.value["c_out"] + (source / lam if occupied else 0.0)

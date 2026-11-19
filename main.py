@@ -1023,8 +1023,6 @@ def cmd_ventilate(args, db):
         print(f"  {'option':24s}{'CO2 ends':>10s}{'change':>8s}"
               f"{'PM ends':>9s}{'change':>8s}{'PM dose':>9s}")
         for r in trade["options"]:
-            if r.get("unmeasured"):
-                continue
             print(f"  {r['option']:24s}{r['co2_end']:10d}{r['co2_change']:+8d}"
                   f"{r['pm_end']:9.1f}{r['pm_change']:+8.1f}{r['pm_dose_ug_h']:9.1f}")
         shut = next((r for r in trade["options"] if "shut" in r["option"]), None)
@@ -1033,9 +1031,13 @@ def cmd_ventilate(args, db):
             dpm = wide["pm_dose_ug_h"] - shut["pm_dose_ug_h"]
             dco2 = shut["co2_end"] - wide["co2_end"]
             if dpm <= 1.0:
-                print(f"    opening costs nothing in particles today "
-                      f"({dpm:+.1f} ug.h/m3) and saves {dco2} ppm - the trade is "
-                      f"one-sided, so open it")
+                # This compares CO2 against particles and nothing else. It used
+                # to end "so open it", which contradicted the purge plan printed
+                # below whenever the heat cost outweighed both - and the plan is
+                # the one that scores all three terms.
+                print(f"    on CO2 against particles alone, opening is free "
+                      f"({dpm:+.1f} ug.h/m3) and saves {dco2} ppm. Heat is not in "
+                      f"that comparison; the plan below is the one that costs it")
             else:
                 print(f"    opening saves {dco2} ppm of CO2 and costs "
                       f"{dpm:+.1f} ug.h/m3 of PM2.5 - that is the trade, and it is "
@@ -1050,7 +1052,19 @@ def cmd_ventilate(args, db):
     def _when(mins):
         return time.strftime("%H:%M", time.localtime(time.time() + mins * 60))
 
-    if b:
+    if b and not purge.get("worth_airing", True):
+        print(f"  best action in the next {args.horizon:.0f} h: LEAVE IT SHUT "
+              f"({purge['evaluated']} options tried, "
+              f"{purge.get('rejected_too_cold', 0)} rejected as too cold)")
+        if purge.get("worth_airing_note"):
+            print(f"    {purge['worth_airing_note']}")
+        r = purge.get("best_airing_rejected")
+        if r:
+            print(f"    for reference, that airing: {_when(r['in_minutes'])} for "
+                  f"{r['duration_min']} min, clears {r['clears_ppm']} ppm, "
+                  f"costs {r['heat_cost_c']} C (cost {r['cost']:+.2f} against 0.00 "
+                  f"for doing nothing)")
+    elif b:
         print(f"  cheapest airing in the next {args.horizon:.0f} h "
               f"({purge['evaluated']} options tried, "
               f"{purge.get('rejected_too_cold', 0)} rejected as too cold):")

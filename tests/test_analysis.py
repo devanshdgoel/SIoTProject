@@ -1042,6 +1042,117 @@ def test_the_night_plan_changes_with_the_forecast_wind(db):
     assert calm["door and window shut"] == breezy["door and window shut"]
 
 
+def test_only_the_two_configurations_that_exist_are_offered():
+    """A partly-open window is not a setting in this flat, and an option nobody can
+    select is worse than a shorter list. It also used to be the only row carrying a
+    None rate, which every caller had to special-case."""
+    from analysis.ventilation import options
+
+    model = _FakeModel(lam_sealed=0.3, lam_open=3.0)
+    rows = options(model, wind=2.0)
+    assert len(rows) == 2
+    assert all(lam is not None for _n, lam, _b in rows)
+    assert not any("ajar" in name for name, _l, _b in rows)
+
+
+# --- the option of doing nothing ---------------------------------------------
+#
+# The bug these cover: plan_purge scored only airings, so its answer to "what should
+# I do" could never be "nothing". On a cold night with a small benefit the winner
+# scored +0.45 in degrees-equivalent - worse than leaving the window shut, which
+# costs exactly zero - and was still reported as the recommendation.
+
+def _forecast(db, now, hours, temp, pm25, wind=2.0):
+    """Hourly outdoor forecast rows covering the planning horizon."""
+    obs = []
+    for h in range(hours + 2):
+        ts = now + h * 3600
+        obs.append(Observation("open_meteo", "outdoor_temp_c", "home", ts, temp,
+                               "forecast", "C"))
+        obs.append(Observation("open_meteo", "pm2_5", "home", ts, pm25,
+                               "forecast", "ug/m3"))
+        obs.append(Observation("open_meteo", "wind_ms", "home", ts, wind,
+                               "forecast", "m/s"))
+    r = CollectResult("open_meteo"); r.observations = obs
+    db.save_result(r)
+
+
+def _indoor(db, now, co2_ppm, temp_c):
+    """A room sitting at a given level and temperature, right now."""
+    obs = []
+    for i in range(12):
+        ts = now - (12 - i) * 300
+        obs.append(Observation("scd40", "co2_ppm", "bedroom", ts, co2_ppm, "measured", "ppm"))
+        obs.append(Observation("scd40", "indoor_temp_c", "bedroom", ts, temp_c, "measured", "C"))
+    r = CollectResult("scd40"); r.observations = obs
+    db.save_result(r)
+
+
+def test_doing_nothing_wins_when_every_airing_is_a_net_loss(db):
+    """Cold outside, room barely above outdoor: the clearing is not worth the heat."""
+    from analysis import ventilation
+
+    now = simulate(db, days=3)
+    learn(db, "bedroom", days=4, now=now)
+    _indoor(db, now, co2_ppm=700.0, temp_c=19.0)
+    _forecast(db, now, 12, temp=2.0, pm25=5.0)
+
+    out = ventilation.plan_purge(db, "bedroom", now=now, horizon_h=12.0)
+    assert out["worth_airing"] is False, out.get("best")
+    assert out["best"]["duration_min"] == 0
+    assert out["best"]["cost"] == 0.0
+    # and it says what it turned down, so the answer is a decision rather than a shrug
+    assert "best_airing_rejected" in out
+    assert out["best_airing_rejected"]["cost"] > 0
+
+
+def test_an_airing_that_pays_for_itself_still_wins(db):
+    """The null option must not swallow the real recommendation: a stuffy room on a
+    mild day is exactly when airing is worth it."""
+    from analysis import ventilation
+
+    now = simulate(db, days=3)
+    learn(db, "bedroom", days=4, now=now)
+    _indoor(db, now, co2_ppm=2600.0, temp_c=19.0)
+    _forecast(db, now, 12, temp=17.0, pm25=4.0)
+
+    out = ventilation.plan_purge(db, "bedroom", now=now, horizon_h=12.0)
+    assert out["worth_airing"] is True
+    assert out["best"]["duration_min"] > 0
+    assert out["best"]["cost"] < 0, "an airing won without being worth its cost"
+
+
+def test_the_comfort_floor_cannot_reject_doing_nothing(db):
+    """Leaving a window shut costs no heat, so it survives a night cold enough to
+    disqualify every airing. Before the null option this case returned no best at
+    all and the caller printed 'nothing worth doing' as if scoring had failed."""
+    from analysis import ventilation
+
+    now = simulate(db, days=3)
+    learn(db, "bedroom", days=4, now=now)
+    _indoor(db, now, co2_ppm=1800.0, temp_c=16.4)
+    _forecast(db, now, 12, temp=-6.0, pm25=5.0)
+
+    out = ventilation.plan_purge(db, "bedroom", now=now, horizon_h=12.0)
+    assert out["rejected_too_cold"] > 0
+    assert out["best"] is not None and out["best"]["duration_min"] == 0
+    assert out["worth_airing"] is False
+
+
+def test_the_null_option_is_not_counted_as_an_alternative_time(db):
+    """'Also try 20 min at 03:00' is advice; 'also try doing nothing' is the answer
+    already given, and listing it twice would overstate the choice."""
+    from analysis import ventilation
+
+    now = simulate(db, days=3)
+    learn(db, "bedroom", days=4, now=now)
+    _indoor(db, now, co2_ppm=2600.0, temp_c=19.0)
+    _forecast(db, now, 12, temp=17.0, pm25=4.0)
+
+    out = ventilation.plan_purge(db, "bedroom", now=now, horizon_h=12.0)
+    assert all(a["duration_min"] > 0 for a in out.get("alternatives", []))
+
+
 # --- the opening-comparison figure -------------------------------------------
 
 def test_the_openings_figure_refuses_without_a_labelled_opening(db, tmp_path):
@@ -2184,3 +2295,16 @@ def test_the_validation_reports_the_nights_it_could_not_score(db):
     # scored. That must be visible rather than looking like a clean pass.
     assert not rep["nights"]
     assert "summary" not in rep
+
+class _FakeModel:
+    """Just enough RoomModel for `options`: two rates and their provenance."""
+
+    def __init__(self, lam_sealed, lam_open):
+        self.value = {"lambda_sealed": lam_sealed, "lambda_open": lam_open}
+        self.basis = {"lambda_sealed": "learned", "lambda_open": "learned"}
+
+    def lambda_open_at(self, wind):
+        return self.lambda_open_scaled(wind), "learned"
+
+    def lambda_open_scaled(self, wind):
+        return self.value["lambda_open"] * (1.0 if wind is None else max(wind, 0.1))

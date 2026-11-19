@@ -31,11 +31,13 @@ CO2_TARGETS = (1000.0, 1400.0, 2000.0)
 # than no constant. analysis_human.PM25_PURGE is the one that is actually used.
 COMFORT_FLOOR_C = 16.0     # below this indoors the heat cost stops being acceptable
 
-# Air-change rates to compare, in air changes per hour. "shut" and "open" come from
-# the room's own fitted values; "ajar" has never been measured here, so it carries the
-# figure the model says is *needed* rather than one observed, and says so.
+# Air-change rates to compare, in air changes per hour, both from the room's own
+# fitted values. There were three until a partly-open setting turned out not to exist
+# here: these windows are shut or wide, so a third row carrying the rate the model
+# said was NEEDED rather than one observed was offering a configuration that cannot
+# be selected. An option nobody can choose is worse than a shorter list.
 def options(model, wind=None):
-    """The three configurations to compare, at the wind the opening would happen in.
+    """The two configurations to compare, at the wind the opening would happen in.
 
     A wide-open window is not one number: what it delivers scales with wind speed, so
     the same window is worth five times as much on a breezy night as on a still one.
@@ -43,7 +45,6 @@ def options(model, wind=None):
     shut = model.value["lambda_sealed"]
     wide, basis = model.lambda_open_at(wind)
     return [("door and window shut", shut, model.basis["lambda_sealed"]),
-            ("window ajar", None, "unmeasured"),
             ("window wide open", wide, basis)]
 
 
@@ -234,6 +235,27 @@ def plan_purge(db, location, now=None, horizon_h=12.0, durations=(10, 20, 30, 45
                           "pm25": None if pm25 is None else round(pm25, 1),
                           "lambda_open": round(lam_open, 3), "basis": lam_basis})
 
+    # Leaving the window shut, as a candidate like any other rather than a special
+    # case. Every term is zero by construction, because the cost function already
+    # measures each option against a shut window: `cleared` is ppm this option
+    # removes that staying shut would not, and `_extra_cooling` subtracts the loss a
+    # sealed room suffers anyway.
+    #
+    # Without this row the planner could only answer "which airing is cheapest", and
+    # the caller read the answer as "air the room". Those differ whenever every
+    # airing is a net loss, which on a cold night is most of them: clearing 134 ppm
+    # for 1.7 C scored +0.45, worse than doing nothing, and was still recommended.
+    # It is appended after the loop so the comfort floor cannot reject it - leaving a
+    # window shut costs no heat, so it can never be too cold.
+    t_now = _forecast_at(db, "outdoor_temp_c", now)
+    pm_now = _forecast_at(db, "pm2_5", now)
+    cands.append({"at": now, "in_minutes": 0, "duration_min": 0,
+                  "cleared": 0.0, "heat": 0.0, "intake": 0.0,
+                  "t_out": None if t_now is None else round(t_now, 1),
+                  "pm25": None if pm_now is None else round(pm_now, 1),
+                  "lambda_open": round(model.value["lambda_sealed"], 3),
+                  "basis": "leave it shut"})
+
     def shaped(cand, cost):
         return {"at": cand["at"], "in_minutes": cand["in_minutes"],
                 "duration_min": cand["duration_min"],
@@ -245,7 +267,10 @@ def plan_purge(db, location, now=None, horizon_h=12.0, durations=(10, 20, 30, 45
     best = None
     out = {"location": location, "evaluated": scored, "start_ppm": round(start_ppm),
            "rejected_too_cold": too_cold}
-    if warmest is not None and not cands:
+    # cands always holds the null option now, so "nothing survived" has to be asked
+    # about the airings rather than about the list.
+    airings = [c for c in cands if c["duration_min"] > 0]
+    if warmest is not None and not airings:
         landed, minutes, offset, heat = warmest
         out["all_too_cold"] = {
             "best_case_c": round(landed, 1), "floor_c": COMFORT_FLOOR_C,
@@ -309,6 +334,28 @@ def plan_purge(db, location, now=None, horizon_h=12.0, durations=(10, 20, 30, 45
                     c, w["ppm_per_degree"] * fa, w["pm_per_degree"] * fb))
                 if abs(pick["in_minutes"] - top["in_minutes"]) < SAME_START_MIN:
                     agree += 1
+        # The question the planner could not answer before. The null option costs
+        # exactly zero under every weighting, so an airing wins only by being worth
+        # more than it costs, and "do nothing" winning is a real answer rather than
+        # a failure to find one.
+        out["worth_airing"] = bool(top["duration_min"] > 0)
+        if not out["worth_airing"]:
+            rejected = [c for c in ranked if c["duration_min"] > 0]
+            if rejected:
+                r = rejected[0]
+                r_cost = _purge_cost(r, w["ppm_per_degree"], w["pm_per_degree"])
+                out["best_airing_rejected"] = shaped(r, r_cost)
+                out["worth_airing_note"] = (
+                    f"the best airing available, {r['duration_min']} min starting in "
+                    f"{r['in_minutes']} min, clears {r['cleared']:.0f} ppm and costs "
+                    f"{r['heat']:.1f} C - worse than doing nothing by {r_cost:.2f} in "
+                    f"the same units. The night rate is what decides the morning, not "
+                    f"the level at bedtime, so a short purge buys very little here.")
+            else:
+                out["worth_airing_note"] = ("no airing could be scored, so doing "
+                                            "nothing wins by default rather than on "
+                                            "the merits")
+
         out["stability"] = round(agree / total, 2)
         # Weight-agreement alone is not confidence, and saying so was misleading.
         # A sweep can report that every weighting picks the same minute while the
