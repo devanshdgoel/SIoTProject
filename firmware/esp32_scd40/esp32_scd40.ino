@@ -59,6 +59,12 @@
 #ifndef OLED_SH1106
 #define OLED_SH1106 0
 #endif
+// Run the three display patterns at boot (see oledSelfTest). Costs 7.5 s of boot
+// time, so set it to 0 in secrets.h once the panel is known good.
+#ifndef OLED_SELFTEST
+#define OLED_SELFTEST 1
+#endif
+
 #ifndef OLED_H
 #define OLED_H 64
 #endif
@@ -323,11 +329,32 @@ static bool scdMeasure(float &co2, float &t, float &rh) {
 
 static bool oledOk = false;
 
+/* Does a panel actually answer? u8g2's I2C transport is write-only and checks no
+ * ACK, so u8g2.begin() returns true on an empty bus. That is not a theoretical
+ * worry: this firmware printed "[oled] display initialised" on the line directly
+ * after its own scan reported NOTHING on the bus, and that contradiction went
+ * unnoticed for an evening while the display was blamed on the touch pad. An
+ * address probe costs one transaction and cannot lie. */
+static bool oledAnswers() {
+  for (uint8_t a = 0x3C; a <= 0x3D; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) return true;
+  }
+  return false;
+}
+
 static void oledBegin() {
-  oledOk = u8g2.begin();
+  bool answers = oledAnswers();
+  oledOk = u8g2.begin() && answers;
   // u8g2 raises the bus to 400 kHz; the SCD4x is specified for 100 kHz, so put it back.
   Wire.setClock(100000);
-  Serial.println(oledOk ? "[oled] display initialised" : "[oled] display did NOT initialise - check wiring and the OLED_SH1106 / OLED_H settings");
+  if (oledOk)        Serial.println("[oled] display initialised");
+  else if (!answers) Serial.println("[oled] NOTHING answered at 0x3C/0x3D - the screen "
+                                    "cannot show anything. Check 3V3, GND, SDA=GPIO21, "
+                                    "SCL=GPIO22; if the SCD40 is also silent it is the "
+                                    "shared rail, not the panel.");
+  else               Serial.println("[oled] a panel answered but the driver did not start "
+                                    "- check the OLED_SH1106 / OLED_H settings");
 }
 
 /* One 1-bit face, drawn with primitives so no bitmaps are needed. */
@@ -385,6 +412,57 @@ static const char *currentMsg() {
   if (WiFi.status() != WL_CONNECTED) return "offline - buffering";
   if (!uploadTried) return "first upload due";
   return uploadOk ? "sending to host" : "host unreachable";
+}
+
+/* Three patterns that tell a drawing bug from a panel or driver fault.
+ *
+ * "Some rows are off and the right-hand columns are wrong" cannot be diagnosed from
+ * the normal screen, because the face, the text and the right-aligned room label
+ * could each be at fault. These patterns contain no text and no geometry worth
+ * arguing about, so whatever survives them is the hardware or the init sequence.
+ *
+ * What each one means:
+ *
+ *   SOLID    every pixel on. Any gap is NOT a drawing bug. Alternate rows missing
+ *            here means the COM pin mapping is wrong - the panel wants the ALT0
+ *            constructor instead of NONAME - or those rows are dead.
+ *   BORDER   a one-pixel frame at the extreme edge, with a solid block in columns
+ *            126-127. A complete rectangle means the addressable area matches the
+ *            glass. A frame missing its right edge, or noise beyond it, means the
+ *            controller is an SH1106: it has 132 columns and shows columns 2-129,
+ *            so an SSD1306 driver writes two columns off the left of the visible
+ *            area and leaves two at the right never written. That is the single
+ *            most common cause of "the last columns are glitched" and the fix is
+ *            OLED_SH1106 in secrets.h, not a change to any drawing code.
+ *   STRIPES  every even row on, odd rows off. Clean stripes across the whole height
+ *            mean row addressing is sound and the SOLID result was about the rows
+ *            themselves. */
+static void oledSelfTest() {
+  if (!oledOk) return;
+  const int W = 128, H = OLED_H;
+
+  Serial.println("[oled] self-test 1/3 SOLID: every pixel on. Gaps here are not a drawing bug.");
+  u8g2.clearBuffer();
+  u8g2.drawBox(0, 0, W, H);
+  u8g2.sendBuffer();
+  delay(2500);
+
+  Serial.println("[oled] self-test 2/3 BORDER: 1px frame at the glass edge, plus a block "
+                 "in columns 126-127. A missing right edge or noise past it means SH1106.");
+  u8g2.clearBuffer();
+  u8g2.drawFrame(0, 0, W, H);
+  u8g2.drawBox(W - 2, 0, 2, H);          // the two columns an SSD1306 driver never writes
+  u8g2.drawBox(0, 0, 2, H);              // and the two it writes off the visible left
+  u8g2.sendBuffer();
+  delay(2500);
+
+  Serial.println("[oled] self-test 3/3 STRIPES: even rows on, odd rows off, full height.");
+  u8g2.clearBuffer();
+  for (int y = 0; y < H; y += 2) u8g2.drawHLine(0, y, W);
+  u8g2.sendBuffer();
+  delay(2500);
+
+  Serial.println("[oled] self-test done. Set OLED_SELFTEST 0 in secrets.h to skip it.");
 }
 
 static void oledBoot(const char *line) {
@@ -564,24 +642,44 @@ static void petIdle(uint32_t ms) {
 
 #if HAS_TOUCH
     switch (petTouchPoll(now)) {
+      /* Each case says so on the serial line.
+       *
+       * The raw diagnostic in pet_touch.h proves the PAD felt something; it says
+       * nothing about which gesture the state machine resolved, so "it registered
+       * but the face did not move" had no evidence either way. That is precisely
+       * how the 400-700 ms dead zone survived: the contact was logged, the gesture
+       * was discarded, and the two look identical from outside. */
       case TOUCH_PET:
         // Being stroked. Up on the hind legs, which is the one expression the air
         // quality can never produce, so it always reads as "that was you".
+        Serial.println("[touch] STROKE -> excited for 2.5 s");
         petReactNow("excited", now, 2500);
         petMode = PET_FACE;
         break;
       case TOUCH_DOUBLE:
+        Serial.printf("[touch] DOUBLE TAP -> info screen for %u s\n",
+                      (unsigned)(INFO_HOLD_MS / 1000));
         petMode = PET_INFO;
         petModeUntil = now + INFO_HOLD_MS;
         break;
       case TOUCH_TAP:
+        Serial.println(petMode == PET_INFO ? "[touch] TAP -> back to the face"
+                                           : "[touch] TAP -> alert for 1.2 s");
         // A single tap acknowledges rather than navigates: it looks at you. Leaving
         // it inert would make the pad feel broken on the way to a double tap.
         if (petMode == PET_INFO) { petMode = PET_FACE; }
-        else                     { petReactNow("alert", now, 1200); }
+        // 2500 ms, not 1200. The face eases toward its goal on a 300 ms time
+        // constant, so 1200 ms spent most of itself arriving and left well under a
+        // second at full expression - long enough to miss while looking at the pad
+        // rather than the screen. A tap is the gesture people try first, so it is
+        // the one that must obviously work.
+        else                     { petReactNow("alert", now, 2500); }
         break;
       default: break;
     }
+#if TOUCH_DIAG
+    petTouchBeat(now);          // prints only; takes no reading of its own
+#endif
 #endif
     if (petMode == PET_INFO && (int32_t)(now - petModeUntil) >= 0) petMode = PET_FACE;
 
@@ -610,6 +708,51 @@ static void petBegin() {}
 #endif
 
 // ---------------------------------------------------------------- diagnostics
+
+/* Read the two bus lines as plain GPIOs, BEFORE the I2C peripheral owns them.
+ *
+ * "NOTHING found" is the least useful message this firmware prints: it is equally
+ * true of a missing 3V3 wire, a swapped pair, a line shorted to ground, and two
+ * genuinely dead chips, and it cost an evening of guessing. The electrical state of
+ * the idle lines separates those cases before any addressing is attempted.
+ *
+ * Every I2C device breakout carries pull-up resistors to its own 3V3. So:
+ *
+ *   both lines HIGH with the ESP32's pull-ups OFF  -> something out there is pulling
+ *       them up, which means the modules HAVE power. The wiring and rail are good
+ *       and the fault is addressing: a swapped SDA/SCL pair, or a dead chip.
+ *   both LOW with pull-ups off but HIGH with them ON -> nothing external is pulling
+ *       up, so the breakouts are UNPOWERED. 3V3 or GND is the broken wire, not the
+ *       data pair - which is exactly the signature of two devices dying together.
+ *   LOW even with the pull-ups ON -> that line is shorted to ground: a pinched
+ *       jumper, a solder bridge, or a wire in the GND header by mistake.
+ *
+ * This must run before Wire.begin(), which takes the pins over. */
+static void i2cPinCheck() {
+  pinMode(21, INPUT); pinMode(22, INPUT);
+  delayMicroseconds(50);
+  bool sdaFloat = digitalRead(21), sclFloat = digitalRead(22);
+  pinMode(21, INPUT_PULLUP); pinMode(22, INPUT_PULLUP);
+  delayMicroseconds(50);
+  bool sdaUp = digitalRead(21), sclUp = digitalRead(22);
+
+  Serial.printf("[i2c] idle lines: SDA(21) %s/%s  SCL(22) %s/%s  (no-pullup/pullup)\n",
+                sdaFloat ? "HIGH" : "LOW", sdaUp ? "HIGH" : "LOW",
+                sclFloat ? "HIGH" : "LOW", sclUp ? "HIGH" : "LOW");
+
+  if (!sdaUp || !sclUp)
+    Serial.printf("[i2c] -> %s held LOW even against a pull-up: that line is SHORTED "
+                  "to ground. Look for a jumper in the wrong header hole.\n",
+                  !sdaUp && !sclUp ? "both lines" : (!sdaUp ? "SDA" : "SCL"));
+  else if (sdaFloat && sclFloat)
+    Serial.println("[i2c] -> both lines pulled up externally, so the modules HAVE 3V3. "
+                   "Wiring and power are fine; suspect SDA/SCL swapped or a dead chip.");
+  else
+    Serial.println("[i2c] -> no external pull-up, so the breakouts are UNPOWERED. The "
+                   "broken wire is 3V3 or GND, NOT the data pair. Check the 3V3 pin "
+                   "first - one loose rail takes every device out at once.");
+}
+
 static void i2cScan() {
   Serial.println("[i2c] scanning bus (SDA=GPIO21, SCL=GPIO22)...");
   int found = 0;
@@ -969,6 +1112,7 @@ void setup() {
   Serial.printf("[boot] will join WiFi \"%s\" and upload to %s\n", WIFI_SSID, INGEST_URL);
   Serial.printf("[boot] token is %s (%d chars)\n", strlen(INGEST_TOKEN) ? "set" : "EMPTY!", (int)strlen(INGEST_TOKEN));
 
+  i2cPinCheck();          // must precede Wire.begin(), which takes the pins over
   Wire.begin(21, 22); Wire.setClock(100000);
 #if HAS_PMS
   pmsBegin();
@@ -978,6 +1122,9 @@ void setup() {
   spillBegin();
   i2cScan();
   oledBegin();
+#if HAS_OLED && OLED_SELFTEST
+  oledSelfTest();
+#endif
   petBegin();
   oledBoot("sensor...");
 
