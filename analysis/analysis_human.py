@@ -74,28 +74,60 @@ def strictness(db, now, days=30):
                          1.0 + STRICTNESS_CLAMP)), round(z, 2)
 
 
+# The OLED message line holds 21 characters and scrolls one per second, and the
+# node's buffer is 64 bytes, so 40 is the practical ceiling for a line someone will
+# actually wait out. Truncating to it silently is how "costs 1.3C" became "costs 1."
+# during this rewrite, so _fit complains instead of quietly cutting a number in half.
+MSG_MAX = 40
+
+
+def _fit(msg):
+    if len(msg) > MSG_MAX:
+        print(f"[{MODULE}] message too long for the display ({len(msg)}>{MSG_MAX}), "
+              f"truncated: {msg!r}")
+    return msg[:MSG_MAX]
+
+
 def advice(s):
-    """The one short line the pet shows. Terse because it has to fit a 128 px screen."""
+    """The one short line the pet shows: what to do, and what it costs.
+
+    Every line has to say something a person can act on inside 40 characters, which
+    the OLED then scrolls 21 at a time. The old wording failed that twice over. It
+    wrote "its cold out" for "it's", and - worse - it appended a bare " 12min -1.3C"
+    tail to a message that already contained "purge 10min", so the screen read
+    "purge 10min, its cold out 12min -1.3C": two durations meaning entirely
+    different things, neither labelled. 10 minutes is how long to hold the window
+    open; 12 minutes was how long until the room reaches 800 ppm; -1.3C was the
+    temperature price of a ten-minute purge. Nobody could have recovered that.
+
+    So each branch now names its own number in words, and the two never appear
+    together. "open wide" is the short full purge; "open a window" is the long one.
+    """
     clear = s.get("clear_minutes")
     cost = s.get("purge_cost")
-    tail = ""
-    if clear is not None:
-        tail = f" {clear:.0f}min"
-        if cost:
-            tail += f" -{cost:.1f}C"
+    price = f", costs {cost:.1f}C" if cost else ""
+
+    # Outdoor air is worse than the indoor problem: let some in, but not for long.
     if s.get("pm25") is not None and s["pm25"] > PM25_PURGE:
-        return f"brief purge {PURGE_MIN}min, air outside is poor"[:40]
+        return _fit(f"dirty air outside - open wide {PURGE_MIN}min")
+
+    # Cold enough that a long open window is not a real suggestion.
     if s.get("t_out") is not None and s["t_out"] < COLD_C:
-        return f"purge {PURGE_MIN}min, its cold out{tail}"[:40]
-    return f"open a window{tail}"[:40]
+        return _fit(f"cold out - open wide {PURGE_MIN}min{price}")
+
+    if clear is None:
+        return _fit(f"open a window{price}")
+    # clear_minutes is how long an open window needs to reach 800 ppm, so "for
+    # 12min" is the literal instruction rather than a second, unrelated duration.
+    return _fit(f"open a window for {clear:.0f}min{price}")
 
 
 def decide(s):
     """State -> (expression, message, severity). Pure, so it is testable without data."""
     if s.get("stale"):
-        return "sad", f"no reading from the {s['room']}", "info"
+        return "sad", _fit(f"the {s['room']} sensor has gone quiet"), "info"
     if s.get("quiet"):
-        return "sleepy", "quiet hours, report in the morning", "info"
+        return "sleepy", f"quiet hours - back at {QUIET_END}am", "info"
 
     co2 = s["co2"]
     warn = THRESH["warn"] * s.get("strictness", 1.0)
@@ -107,10 +139,10 @@ def decide(s):
     if co2 >= warn:
         return "concerned", advice(s), "warn"
     if soon is not None and soon <= 30:
-        return "concerned", f"stuffy in {soon:.0f}min, air it soon"[:40], "warn"
+        return "concerned", _fit(f"stuffy in {soon:.0f}min - open up soon"), "warn"
     if co2 <= THRESH["fresh"]:
-        return "happy", f"air is good, {co2:.0f}ppm"[:40], "info"
-    return "neutral", f"{co2:.0f}ppm and holding"[:40], "info"
+        return "happy", _fit(f"air is good - {co2:.0f}ppm"), "info"
+    return "neutral", _fit(f"{co2:.0f}ppm, holding steady"), "info"
 
 
 def room_state(db, location, model, now, strict):
