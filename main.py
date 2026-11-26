@@ -860,7 +860,7 @@ def cmd_params(args, db):
 
 
 def cmd_analyse(args, db):
-    out = analysis_human.run(db)
+    out = analysis_human.run(db, relearn_days=args.days)
     if out.get("skipped"):
         print(out["skipped"] + " - nothing done here")
         return
@@ -1140,9 +1140,19 @@ def main():
     p.add_argument("--only", nargs="*"); p.set_defaults(fn=cmd_backfill)
     p = sub.add_parser("status"); p.set_defaults(fn=cmd_status)
     p = sub.add_parser("analyse"); p.add_argument("--associations", action="store_true")
+    # Rare events need a longer reach than common ones. Sealed decays happen daily, so
+    # 14 days yields dozens; a deliberate window opening happens a few times a month,
+    # so the same window keeps one and the open-window rate never leaves n=1. Widening
+    # here re-fits c_out and every decay against ONE baseline over the longer window,
+    # which is why it is a window change and not a wider pool: pooling across two
+    # baselines mixes two measurements of two different things.
+    p.add_argument("--days", type=int, default=14, metavar="N",
+                   help="how far back to re-fit (default 14; widen to catch rare "
+                        "labelled events, at the cost of assuming the room is stationary)")
     p.set_defaults(fn=cmd_analyse)
     p = sub.add_parser("label", help="record ground truth: label bedroom window open --last 60")
-    p.add_argument("location"); p.add_argument("kind", choices=["window", "door", "occupancy", "cooking"])
+    p.add_argument("location"); p.add_argument(
+        "kind", choices=["window", "door", "occupancy", "cooking", "fan", "tracer"])
     p.add_argument("value"); p.add_argument("--last", type=int, metavar="MIN")
     p.add_argument("--from", dest="start"); p.add_argument("--to", dest="end", default="now")
     p.add_argument("--note")

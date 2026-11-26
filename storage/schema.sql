@@ -147,8 +147,8 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
 CREATE TABLE IF NOT EXISTS labels (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     location   TEXT    NOT NULL,
-    kind       TEXT    NOT NULL,          -- window | door | occupancy | cooking
-    value      TEXT    NOT NULL,          -- open | closed | present | absent | yes
+    kind       TEXT    NOT NULL,          -- window | door | occupancy | cooking | fan | tracer
+    value      TEXT    NOT NULL,          -- open | closed | present | absent | yes | on | off
     people     INTEGER,                     -- how many, when the label is an occupancy
     start_ts   INTEGER NOT NULL,
     end_ts     INTEGER NOT NULL,
@@ -248,3 +248,31 @@ CREATE TABLE IF NOT EXISTS episodes (
     UNIQUE (location, kind, start_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_episodes_open ON episodes (verdict, start_ts);
+
+-- What the system decided to do about the air, and what then happened. One row per
+-- command, written when the SOFTWARE decides and before the actuator moves, so the
+-- order in this table is evidence that the decision preceded the act rather than
+-- being written up afterwards. `prediction_id` points at the forecast issued in the
+-- same breath, which is what makes a run scoreable: the trajectory was on record
+-- before the outcome existed.
+--
+-- `actuator` says who closed the contact - the node itself, the host over the
+-- network, or a person. A system that claims a closed loop has to be able to show
+-- which of those it was, and `actuated_at - issued_at` is the latency that claim
+-- costs when the answer is 'human'.
+CREATE TABLE IF NOT EXISTS actions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    location      TEXT    NOT NULL,
+    action        TEXT    NOT NULL,          -- fan_on | fan_off | open_window | close_window
+    duty          REAL,                      -- PWM duty 0..1, for fan actions
+    issued_at     INTEGER NOT NULL,          -- when the software decided
+    reason        TEXT,                      -- why, in words the user would accept
+    co2_at_issue  REAL,
+    prediction_id INTEGER,                   -- the forecast issued with this command
+    actuated_at   INTEGER,                   -- when the actuator actually moved
+    actuator      TEXT,                      -- node | host | human
+    response      TEXT,                      -- accepted | completed | dismissed | postponed
+    responded_at  INTEGER,
+    note          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_actions_open ON actions (location, issued_at);
