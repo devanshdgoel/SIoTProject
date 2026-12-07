@@ -184,29 +184,48 @@ def _info_lines(db, location):
     lines = []
     try:
         from analysis.room_model import RoomModel
+        from analysis.analysis_human import THRESH
         from analysis.ventilation import plan_purge
 
-        aqi = db.latest("european_aqi", "home")
-        pm = db.latest("pm2_5", "home")
-        bits = []
-        if aqi is not None and aqi["value"] is not None:
-            bits.append(f"AQI {aqi['value']:.0f}")
-        if pm is not None and pm["value"] is not None:
-            bits.append(f"PM2.5 {pm['value']:.0f}")
-        lines.append("out: " + (", ".join(bits) if bits else "no data"))
-
+        # Line 1: the verdict first, the number second. Somebody glancing at a pet
+        # on a bedside table wants to know whether to act, not to do the arithmetic
+        # of 1,150 against a guideline they would have to remember.
         co2 = db.latest("co2_ppm", location)
-        if co2 is not None and co2["value"] is not None:
-            lines.append(f"{location[:8]} {co2['value']:.0f} ppm")
-
-        plan = plan_purge(db, location)
-        best = plan.get("best") if plan else None
-        if best:
-            when = _dt.datetime.fromtimestamp(best["at"], _dt.UTC).astimezone()
-            lines.append(f"air at {when:%H:%M} for {best['duration_min']}m")
-            lines.append(f"-{best['clears_ppm']}ppm {best['heat_cost_c']:+.1f}C")
+        c = co2["value"] if co2 is not None else None
+        if c is None:
+            lines.append("Air: no reading yet")
         else:
-            lines.append("no good window found")
+            word = ("fresh" if c < THRESH["fresh"] else
+                    "ok" if c < THRESH["warn"] else
+                    "stuffy" if c < THRESH["high"] else "stale")
+            lines.append(f"Air: {word} {c:.0f}ppm")
+
+        # Lines 2-3: the decision and what it costs. `worth_airing` is the planner's
+        # own verdict and has to be read BEFORE `best`: the do-nothing option is a
+        # real candidate with duration_min = 0, so a bare `if best` renders a win for
+        # keeping the window shut as the nonsense "air at 22:10 for 0m".
+        plan = plan_purge(db, location) or {}
+        best = plan.get("best")
+        if best and plan.get("worth_airing"):
+            when = _dt.datetime.fromtimestamp(best["at"], _dt.UTC).astimezone()
+            lines.append(f"Open window {when:%H:%M}")
+            lines.append(f"{best['duration_min']} min, costs "
+                         f"{abs(best['heat_cost_c']):.1f}C")
+        elif best:
+            lines.append("Keep window shut")
+            lines.append("Airing wont help now")
+        else:
+            lines.append("No advice right now")
+
+        # Line 4: is it even worth opening? The European AQI bands, named rather than
+        # numbered - nobody reads "AQI 34" off a 21-column screen and knows what to do.
+        aqi = db.latest("european_aqi", "home")
+        a = aqi["value"] if aqi is not None else None
+        if a is None:
+            lines.append("Outside: no data")
+        else:
+            lines.append("Outside: " + ("clean" if a <= 40 else
+                                        "fair" if a <= 60 else "poor"))
     except Exception as e:                           # noqa: BLE001
         # The info screen must never be able to break ingest. A node that shows a
         # stale screen is a much smaller problem than a node whose readings stop

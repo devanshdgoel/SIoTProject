@@ -595,18 +595,24 @@ static void petReactNow(const char *expr, uint32_t now, uint32_t ms) {
 static void drawInfoScreen() {
   u8g2.setFont(u8g2_font_6x10_tf);
   if (!dispInfoN) {
-    u8g2.drawStr(0, 12, "no advice yet");
+    u8g2.drawStr(0, 12, "Nothing to show yet");
     u8g2.setFont(u8g2_font_4x6_tf);
-    u8g2.drawStr(0, 26, "the host has not answered");
-    u8g2.drawStr(0, 34, "with anything to show.");
+    u8g2.drawStr(0, 26, "Still waiting for the laptop");
+    u8g2.drawStr(0, 34, "to send its first advice.");
   } else {
     for (uint8_t i = 0; i < dispInfoN && i < INFO_LINES; i++)
       u8g2.drawStr(0, 11 + 13 * i, dispInfo[i]);
   }
   u8g2.setFont(u8g2_font_4x6_tf);
-  char st[32];
-  snprintf(st, sizeof st, "%s  %s  Q%d", ROOM_NAME,
-           WiFi.status() == WL_CONNECTED ? "wifi" : "----", bufCount);
+  // "Q0" meant nothing to anyone who had not read the firmware. The queue depth
+  // only matters when there IS a queue, so it appears only then, and says what it is.
+  char st[48];
+  if (bufCount > 0)
+    snprintf(st, sizeof st, "%s  %s  %d saved", ROOM_NAME,
+             WiFi.status() == WL_CONNECTED ? "online" : "offline", bufCount);
+  else
+    snprintf(st, sizeof st, "%s  %s", ROOM_NAME,
+             WiFi.status() == WL_CONNECTED ? "online" : "offline");
   u8g2.drawStr(0, 63, st);
 }
 
