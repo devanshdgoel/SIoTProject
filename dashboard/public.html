@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Indoor air — desk pet</title>
+<script src="/chart.min.js"></script>
+<style>
+:root{
+  --bg:#0c1116; --panel:#141b23; --panel2:#1b242e; --line:#243140; --line2:#2f3f52;
+  --ink:#e6edf3; --mute:#8b9bab; --dim:#5d6f80;
+  --good:#3fb97f; --warn:#e2a23b; --bad:#e2574c; --cold:#4f93e8;
+  --desk:#4f93e8; --bedroom:#b07ae0; --outdoor:#6b7c8d;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:13.5px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{padding:0 22px 48px;max-width:1280px;margin:0 auto}
+a{color:var(--cold)}
+
+/* ---------- masthead ---------- */
+header{padding:26px 0 0}
+.title{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+h1{font:600 21px/1.2 system-ui;margin:0;letter-spacing:-.01em}
+.sub{color:var(--mute);font-size:12.5px}
+.badge{padding:2px 8px;border-radius:5px;font:600 10.5px/1.7 var(--mono);
+  letter-spacing:.04em;text-transform:uppercase}
+.badge.live{background:#113326;color:#6ee7a8}
+.badge.snap{background:#1d2a38;color:#8fb6df}
+
+/* ---------- tabs ---------- */
+nav{display:flex;gap:2px;margin:22px 0 20px;border-bottom:1px solid var(--line);
+  overflow-x:auto}
+nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--mute);
+  padding:9px 15px;font:500 13px system-ui;cursor:pointer;white-space:nowrap}
+nav button:hover{color:var(--ink)}
+nav button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--good)}
+.view[hidden]{display:none}
+
+/* ---------- layout ---------- */
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.span2{grid-column:span 2}
+@media(max-width:1000px){.g3,.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.g2,.g3,.g4{grid-template-columns:1fr}.span2{grid-column:span 1}}
+
+.card{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:15px 16px}
+.card h2{font:600 11px/1 system-ui;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--mute);margin:0 0 3px}
+.card .note{color:var(--dim);font-size:12px;margin:0 0 13px;max-width:62ch}
+.card h2+.note{margin-top:5px}
+
+/* ---------- KPI tiles ---------- */
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:14px 15px}
+.kpi .n{font:650 26px/1.1 var(--mono);letter-spacing:-.02em;display:block}
+.kpi .l{color:var(--mute);font-size:11.5px;margin-top:5px;display:block}
+.kpi .x{color:var(--dim);font:11px var(--mono);margin-top:2px;display:block}
+
+/* ---------- room strip ---------- */
+.room{display:flex;align-items:center;gap:16px}
+.room .dot{width:9px;height:9px;border-radius:99px;flex:0 0 9px}
+.room .big{font:650 34px/1 var(--mono);letter-spacing:-.025em}
+.room .u{font:600 11.5px var(--mono);color:var(--mute);margin-left:3px}
+.room .meta{color:var(--mute);font:11.5px/1.6 var(--mono)}
+
+/* ---------- tables ---------- */
+table{border-collapse:collapse;width:100%;font:12px var(--mono)}
+th{text-align:left;color:var(--mute);font-weight:500;padding:5px 9px 5px 0;
+  border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);
+  white-space:nowrap;font-size:11px;letter-spacing:.03em}
+td{padding:5px 9px 5px 0;border-bottom:1px solid #1a2330;white-space:nowrap}
+tr:hover td{background:#18212c}
+td.num,th.num{text-align:right;padding-right:14px}
+.scroll{max-height:460px;overflow:auto;margin:0 -16px -15px;padding:0 16px}
+.scroll table th{top:0}
+
+/* ---------- small type ---------- */
+.tag{padding:1px 7px;border-radius:4px;font:600 10.5px/1.7 var(--mono)}
+.t-sealed{background:#16293a;color:#8fb6df}
+.t-ventilated{background:#113326;color:#6ee7a8}
+.t-coupled{background:#3a2c10;color:#f0c274}
+.t-unexplained{background:#3a1715;color:#ff9a90}
+.t-label{background:#2b1f3d;color:#c7a6ec}
+.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}.mute{color:var(--mute)}
+.dimv{color:var(--dim)}
+
+/* ---------- learned parameter cards ---------- */
+.param{border:1px solid var(--line);border-radius:9px;padding:11px 12px;background:var(--panel2)}
+.param .pn{color:var(--mute);font:11.5px var(--mono)}
+.param .pv{font:650 20px/1.2 var(--mono);margin:4px 0 1px}
+.param .pu{font-size:11px;color:var(--mute);font-weight:400;margin-left:3px}
+.param .pm{font:11px/1.5 var(--mono);color:var(--dim)}
+.basis{padding:1px 6px;border-radius:4px;font:600 10px var(--mono)}
+.b-learned{background:#113326;color:#6ee7a8}
+.b-measured{background:#2b1f3d;color:#c7a6ec}
+.b-default{background:#3a2c10;color:#f0c274}
+.b-inferred{background:#16293a;color:#8fb6df}
+
+/* ---------- charts ---------- */
+.chartbox{position:relative;height:280px}
+.chartbox.tall{height:340px}
+.chartbox.short{height:200px}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font-size:12px}
+.empty[hidden]{display:none}
+
+/* ---------- filter row ---------- */
+.filters{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}
+.filters button{background:var(--panel2);border:1px solid var(--line);color:var(--mute);
+  border-radius:6px;padding:4px 10px;font:12px var(--mono);cursor:pointer}
+.filters button[aria-pressed=true]{border-color:var(--good);color:var(--ink);background:#17382a}
+
+footer{color:var(--dim);font-size:11.5px;margin-top:30px;padding-top:14px;
+  border-top:1px solid var(--line);line-height:1.7}
+</style></head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="title">
+    <h1>Indoor air — desk pet</h1>
+    <span class="badge" id="mode">…</span>
+    <span class="sub" id="masthead"></span>
+  </div>
+  <nav role="tablist">
+    <button role="tab" data-v="overview" aria-selected="true">Overview</button>
+    <button role="tab" data-v="air">The air</button>
+    <button role="tab" data-v="events">Events detected</button>
+    <button role="tab" data-v="learned">What it has learnt</button>
+    <button role="tab" data-v="system">System</button>
+  </nav>
+</header>
+
+<!-- ============================================ OVERVIEW -->
+<section class="view" id="v-overview">
+  <div class="grid g4" id="kpis" style="margin-bottom:14px"></div>
+
+  <div class="grid g2" style="margin-bottom:14px">
+    <div class="card">
+      <h2>Rooms right now</h2>
+      <p class="note">Each node reports CO₂, temperature and humidity once a minute.
+        The air-change rate λ is fitted from how fast CO₂ falls once a room empties.</p>
+      <div id="roomStrip"></div>
+    </div>
+    <div class="card">
+      <h2>Does the forecast beat doing nothing?</h2>
+      <p class="note">Skill against persistence — the guess that CO₂ stays where it is.
+        Positive means the model is better than that guess. <b>Learned</b> rows use the
+        room's own fitted parameters; <b>default</b> rows use published figures.</p>
+      <div id="skillTable"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Indoor CO₂, both rooms</h2>
+    <p class="note">Night-time peaks are a sealed occupied bedroom; the sharp falls are
+      departures or an opened window. 1000 ppm is the usual comfort guideline.</p>
+    <div class="chartbox tall"><canvas id="chCo2"></canvas>
+      <div class="empty" id="emCo2" hidden>no CO₂ data</div></div>
+  </div>
+</section>
+
+<!-- ============================================ AIR -->
+<section class="view" id="v-air" hidden>
+  <div class="grid g2" style="margin-bottom:14px">
+    <div class="card">
+      <h2>Indoor temperature</h2>
+      <div class="chartbox"><canvas id="chTemp"></canvas>
+        <div class="empty" id="emTemp" hidden>no temperature data</div></div>
+    </div>
+    <div class="card">
+      <h2>Fine particles — indoors against outdoors</h2>
+      <p class="note">Indoor PM2.5 from the bedroom's optical counter; outdoor from a
+        model on an 11 km grid. Particles are not a usable tracer for ventilation —
+        unlike CO₂ they are also removed by settling, which is two unknowns in one
+        measurement.</p>
+      <div class="chartbox"><canvas id="chPm"></canvas>
+        <div class="empty" id="emPm" hidden>no particle data</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Sleep, from the ring</h2>
+    <p class="note">The ring's measured sleep window is what tells the model when the
+      bedroom was occupied, so it can fit a source term without anyone labelling
+      anything. Air-quality correlations against these nights were tested and found
+      null — see the report.</p>
+    <div class="scroll" id="nightsTable"></div>
+  </div>
+</section>
+
+<!-- ============================================ EVENTS -->
+<section class="view" id="v-events" hidden>
+  <div class="grid g4" id="eventKpis" style="margin-bottom:14px"></div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>Air-change rate, one point per fitted decay</h2>
+    <p class="note">Every decay the detector found and the curve fitter accepted.
+      Colour is how it was classified. <b>Sealed</b> decays feed λ&nbsp;sealed,
+      <b>ventilated</b> ones feed λ&nbsp;open, <b>coupled</b> ones settle above the
+      baseline so another space is involved, and <b>unexplained</b> ones are screened
+      out of every parameter.</p>
+    <div class="chartbox"><canvas id="chDecay"></canvas>
+      <div class="empty" id="emDecay" hidden>no decays fitted</div></div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>Decay events</h2>
+    <p class="note">λ is the air-change rate in air changes per hour; r² is how well the
+      exponential fitted. <code>c_out</code> is the baseline the curve decays toward.</p>
+    <div class="filters" id="decayFilters"></div>
+    <div class="scroll" id="decayTable"></div>
+  </div>
+
+  <div class="grid g2">
+    <div class="card">
+      <h2>Episodes the system proposed</h2>
+      <p class="note">Things it believed happened — a window opened, someone arrived —
+        each with a confidence and, where it was asked, a human verdict.</p>
+      <div class="scroll" id="episodeTable"></div>
+    </div>
+    <div class="card">
+      <h2>Ground truth recorded by hand</h2>
+      <p class="note">42 labels in total. Labelling stopped on 13 November; after that
+        the ring's sleep windows took over as the occupancy signal.</p>
+      <div class="scroll" id="labelTable"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================ LEARNED -->
+<section class="view" id="v-learned" hidden>
+  <div class="card" style="margin-bottom:14px">
+    <h2>How to read this page</h2>
+    <p class="note" style="max-width:none">Nothing below was typed in. Each figure is
+      fitted from the room's own CO₂ record by the same mass balance
+      <code>dC/dt = (S/V)·occ − λ(C − C_out)</code>, read in three directions: an empty
+      room gives λ, an occupied rise gives the source S, and inverting S against a
+      known 18.7 L/h per person gives the volume V.
+      <b>n</b> is how many events back the figure. <b>±</b> is the standard error of the
+      median across those events, not the precision of any one fit — between-event
+      spread runs about ten times larger than per-fit precision, and quoting the
+      smaller number would overstate confidence tenfold.
+      A parameter with too few events is <span class="basis b-default">default</span>:
+      stored but not served, with a published figure used instead.</p>
+  </div>
+  <div id="learnedRooms"></div>
+</section>
+
+<!-- ============================================ SYSTEM -->
+<section class="view" id="v-system" hidden>
+  <div class="grid g2" style="margin-bottom:14px">
+    <div class="card">
+      <h2>Collectors</h2>
+      <p class="note">Each source is polled on its own interval. Failures are kept
+        rather than hidden; the error text is not published, because a failing URL can
+        carry a key.</p>
+      <div class="scroll" id="collectorTable"></div>
+    </div>
+    <div class="card">
+      <h2>Sensor nodes</h2>
+      <p class="note">Each ESP32 batches readings and retries from flash, so a dropped
+        Wi-Fi connection costs no data.</p>
+      <div id="deviceTable"></div>
+      <h2 style="margin-top:16px">Forecast error by day</h2>
+      <div class="chartbox short"><canvas id="chErr"></canvas>
+        <div class="empty" id="emErr" hidden>no scored forecasts</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Every stream in the database</h2>
+    <p class="note">One row per source, metric and location.</p>
+    <div class="scroll" id="streamTable"></div>
+  </div>
+</section>
+
+<footer id="foot"></footer>
+</div>
+
+<script>
+window.SNAPSHOT = null;   /* the exporter replaces this line with the frozen data */
+
+/* ---------------------------------------------------------------- data layer */
+const SNAP = window.SNAPSHOT;
+const LIVE = !SNAP;
+const D = {};   /* everything the views read */
+
+const C = {bedroom:'#b07ae0', desk:'#4f93e8', home:'#6b7c8d'};
+const fmtN = n => n==null ? '—' : n.toLocaleString();
+const fmt1 = (n,d=1) => n==null ? '—' : Number(n).toFixed(d);
+const day  = t => t==null ? '—' : new Date(t*1000).toLocaleDateString(undefined,{day:'2-digit',month:'short'});
+const dayt = t => t==null ? '—' : new Date(t*1000).toLocaleString(undefined,{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+const mins = s => s==null ? '—' : (s/60).toFixed(0)+' min';
+const el   = id => document.getElementById(id);
+
+function table(head, rows, cls){
+  if(!rows.length) return '<p class="note">nothing recorded</p>';
+  const num = head.map(h => /^(n|λ|r²|ppm|\+|±)|\b(n|ppm|ms|runs|ok|err|idle|%|m³|\/h|h)$/.test(h));
+  return `<table class="${cls||''}"><thead><tr>`
+    + head.map((h,i)=>`<th class="${num[i]?'num':''}">${h}</th>`).join('')
+    + '</tr></thead><tbody>'
+    + rows.map(r=>'<tr>'+r.map((c,i)=>`<td class="${num[i]?'num':''}">${c==null?'—':c}</td>`).join('')+'</tr>').join('')
+    + '</tbody></table>';
+}
+
+async function getJSON(p){ const r = await fetch(p); if(!r.ok) throw new Error(p); return r.json(); }
+
+async function load(){
+  if(SNAP){ Object.assign(D, SNAP); return; }
+  const [state, rooms, eps] = await Promise.all([
+    getJSON('/api/state'), getJSON('/api/rooms').catch(()=>null), getJSON('/api/episodes').catch(()=>null)]);
+  D.generated_at = state.now;
+  D.mode = 'live';
+  D.params = state.params || [];
+  D.decay_events = state.decay_events || [];
+  D.labels = state.labels || [];
+  D.events = state.events || [];
+  D.episodes = eps ? (eps.judged || eps.open || []) : [];
+  D.collectors = (state.collectors||[]).map(c=>({name:c.name, runs:c.runs_24h, ok:c.ok_24h,
+    err:c.err_24h, idle:null, avg_ms:c.p50_ms, last_run:c.last_run, health:c.health, why:c.why}));
+  D.streams = state.storage.metrics.map(m=>({source:m.source, metric:m.metric, location:m.location,
+    n:m.n, first_ts:m.first_ts, last_ts:m.last_ts, unit:m.unit}));
+  D.devices = state.devices || [];
+  D.forecast_error = state.forecast_error || [];
+  D.rooms_live = rooms ? rooms.rooms : null;
+  D.totals = {observations: state.storage.observations, streams: D.streams.length,
+    first_ts: state.storage.week.first, last_ts: state.storage.week.last,
+    span_days: state.storage.week.days, db_bytes: state.storage.db_bytes,
+    decay_events: D.decay_events.length, episodes: D.episodes.length,
+    labels: state.storage.tables.events!=null ? null : null,
+    predictions: null, predictions_scored: null,
+    analysis_runs: state.storage.tables.analysis_runs};
+  D.nights = (state.body && state.body.sleep) || [];
+  D.skill = [];
+  try{ D.skill = await getJSON('/api/skill'); }catch(e){ D.skill = []; }
+  /* series, one request each */
+  D.series = {};
+  const want = [['co2_ppm','bedroom'],['co2_ppm','desk'],['indoor_temp_c','bedroom'],
+                ['indoor_temp_c','desk'],['pm2_5','bedroom'],['pm2_5','home']];
+  await Promise.all(want.map(async ([m,l])=>{
+    try{ const s = await getJSON(`/api/series?metric=${m}&location=${l}&hours=336`);
+         if(s.points && s.points.length) D.series[`${m}|${l}`] = s.points; }catch(e){}
+  }));
+}
+
+/* ---------------------------------------------------------------- charts */
+/* A linear x axis with a formatting callback, not Chart.js's `time` scale: that
+   scale needs a date adapter, which is a second library, and the whole point of
+   the frozen file is that it works with no network. */
+const tick = v => new Date(v).toLocaleString([], {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'});
+function baseOpts(yTitle){
+  return {responsive:true, maintainAspectRatio:false, animation:false,
+    interaction:{mode:'nearest', intersect:false},
+    plugins:{legend:{labels:{color:'#8b9bab', boxWidth:10, boxHeight:10, font:{size:11}}},
+             tooltip:{callbacks:{title:items => items.length ? tick(items[0].parsed.x) : ''}}},
+    scales:{
+      x:{type:'linear', bounds:'data',
+         ticks:{color:'#5d6f80', maxRotation:0, maxTicksLimit:8, font:{size:10},
+                callback:v => new Date(v).toLocaleDateString([], {day:'2-digit', month:'short'})},
+         grid:{color:'#1a2330'}},
+      y:{title:{display:!!yTitle, text:yTitle||'', color:'#5d6f80', font:{size:10}},
+         ticks:{color:'#5d6f80', font:{size:10}}, grid:{color:'#1a2330'}}}};
+}
+
+/* A node that was offline for a day must not be drawn as a straight line across
+   the gap: that invents data, and the gaps are part of the honest picture. */
+function withGaps(points){
+  if(points.length < 3) return points.map(p=>({x:p[0]*1000, y:p[1]}));
+  const steps = [];
+  for(let i=1;i<points.length;i++) steps.push(points[i][0]-points[i-1][0]);
+  steps.sort((a,b)=>a-b);
+  const limit = steps[Math.floor(steps.length/2)] * 4 || Infinity;
+  const out = [];
+  points.forEach((p,i)=>{
+    if(i && p[0]-points[i-1][0] > limit) out.push({x:(p[0]+points[i-1][0])/2*1000, y:null});
+    out.push({x:p[0]*1000, y:p[1]});
+  });
+  return out;
+}
+
+function lineChart(canvas, empty, sets, yTitle){
+  const live = sets.filter(s=>s.data.length);
+  el(empty).hidden = live.length > 0;
+  if(!live.length) return;
+  new Chart(el(canvas), {type:'line', data:{datasets:live.map(s=>({
+      label:s.label, data:withGaps(s.data), spanGaps:false,
+      borderColor:s.color, backgroundColor:s.color, borderWidth:1.4,
+      pointRadius:0, tension:.25, borderDash:s.dash||[], fill:false}))},
+    options:baseOpts(yTitle)});
+}
+
+/* ---------------------------------------------------------------- views */
+function renderOverview(){
+  const t = D.totals || {};
+  const scored = t.predictions_scored, preds = t.predictions;
+  el('kpis').innerHTML = [
+    ['observations', fmtN(t.observations), `${t.streams||'—'} streams · ${((t.db_bytes||0)/1e6).toFixed(0)} MB`],
+    ['days of record', fmt1(t.span_days), `${day(t.first_ts)} – ${day(t.last_ts)}`],
+    ['decays fitted', fmtN(t.decay_events), 'each one an air-change estimate'],
+    ['forecasts scored', scored!=null ? fmtN(scored) : fmtN(preds),
+      preds&&scored ? `of ${fmtN(preds)} issued` : 'checked against what happened'],
+  ].map(([l,n,x])=>`<div class="kpi"><span class="n">${n}</span>
+      <span class="l">${l}</span><span class="x">${x}</span></div>`).join('');
+
+  /* room strip: live state if we have it, else last point of each series */
+  const rows = [];
+  if(D.rooms_live){
+    for(const r of D.rooms_live){
+      rows.push({room:r.location, co2:r.co2, temp:r.temp_c, rh:r.rh_pct,
+        extra:(r.stale?'<span class="bad">stale</span>':(r.occupied?'occupied':'empty'))});
+    }
+  } else {
+    for(const room of ['bedroom','desk']){
+      const s = (D.series||{})[`co2_ppm|${room}`];
+      const tp = (D.series||{})[`indoor_temp_c|${room}`];
+      if(!s) continue;
+      rows.push({room, co2:s[s.length-1][1], temp:tp?tp[tp.length-1][1]:null, rh:null,
+        extra:`last reading ${dayt(s[s.length-1][0])}`});
+    }
+  }
+  el('roomStrip').innerHTML = rows.map(r=>{
+    const lam = (D.params||[]).find(p=>p.location===r.room && p.param==='lambda_sealed');
+    const cls = r.co2>1400?'bad':r.co2>1000?'warn':'good';
+    return `<div class="room" style="padding:11px 0;border-bottom:1px solid #1a2330">
+      <span class="dot" style="background:${C[r.room]}"></span>
+      <div style="flex:0 0 150px"><div class="${cls}"><span class="big">${Math.round(r.co2)}</span><span class="u">ppm</span></div>
+        <div class="meta">${r.room}</div></div>
+      <div class="meta">${r.temp!=null?fmt1(r.temp)+' °C':''}${r.rh!=null?' · '+fmt1(r.rh,0)+'% RH':''}
+        ${lam?`<br>λ ${fmt1(lam.value,3)} /h <span class="dimv">(n=${lam.n})</span>`:''}
+        <br><span class="dimv">${r.extra}</span></div></div>`;
+  }).join('') || '<p class="note">no room data</p>';
+
+  const sk = D.skill || [];
+  el('skillTable').innerHTML = sk.length ? table(
+    ['room','horizon','basis','n','model MAE','persistence','skill'],
+    sk.map(r=>[r.location, mins(r.horizon_s),
+      `<span class="basis b-${r.basis==='learned'?'learned':'default'}">${r.basis}</span>`,
+      fmtN(r.n), fmt1(r.mae), fmt1(r.naive_mae),
+      r.skill==null ? '—'
+        : `<b class="${r.skill>0?'good':'bad'}">${r.skill>0?'+':''}${(r.skill*100).toFixed(0)}%</b>`])) :
+    '<p class="note">skill figures are produced by <code>python main.py skill</code></p>';
+
+  lineChart('chCo2','emCo2',[
+    {label:'bedroom', data:(D.series||{})['co2_ppm|bedroom']||[], color:C.bedroom},
+    {label:'desk',    data:(D.series||{})['co2_ppm|desk']||[],    color:C.desk},
+    {label:'outdoor', data:(D.series||{})['co2_outdoor_ppm|home']||[], color:C.home, dash:[4,3]},
+  ],'ppm');
+}
+
+function renderAir(){
+  lineChart('chTemp','emTemp',[
+    {label:'bedroom', data:(D.series||{})['indoor_temp_c|bedroom']||[], color:C.bedroom},
+    {label:'desk',    data:(D.series||{})['indoor_temp_c|desk']||[],    color:C.desk},
+    {label:'outdoor', data:(D.series||{})['outdoor_temp_c|home']||[],   color:C.home, dash:[4,3]},
+  ],'°C');
+  lineChart('chPm','emPm',[
+    {label:'bedroom PM2.5', data:(D.series||{})['pm2_5|bedroom']||[], color:C.bedroom},
+    {label:'outdoor (model)', data:(D.series||{})['pm2_5|home']||[],  color:C.home, dash:[4,3]},
+  ],'µg/m³');
+
+  const n = D.nights || [];
+  el('nightsTable').innerHTML = table(
+    ['night','slept','deep','REM','efficiency %','score','turns'],
+    n.map(r=>[r.day, r.total_sleep_s?fmt1(r.total_sleep_s/3600)+' h':'—',
+      r.deep_s?fmt1(r.deep_s/3600)+' h':'—', r.rem_s?fmt1(r.rem_s/3600)+' h':'—',
+      fmt1(r.efficiency_pct,0), fmt1(r.sleep_score,0), fmtN(r.toss_turns)]));
+}
+
+let decayFilter = 'all';
+function renderEvents(){
+  const de = D.decay_events || [];
+  const byClass = {};
+  de.forEach(d=>byClass[d.inferred] = (byClass[d.inferred]||0)+1);
+  el('eventKpis').innerHTML = [
+    ['decays fitted', de.length, 'detected and accepted'],
+    ['sealed', byClass.sealed||0, 'feed λ sealed'],
+    ['ventilated', byClass.ventilated||0, 'feed λ open'],
+    ['screened out', (byClass.unexplained||0)+(byClass.coupled||0), 'coupled or unexplained'],
+  ].map(([l,n,x])=>`<div class="kpi"><span class="n">${fmtN(n)}</span>
+      <span class="l">${l}</span><span class="x">${x}</span></div>`).join('');
+
+  /* scatter, coloured by class */
+  const classes = ['sealed','ventilated','coupled','unexplained'];
+  const col = {sealed:'#4f93e8', ventilated:'#3fb97f', coupled:'#e2a23b', unexplained:'#e2574c'};
+  const sets = classes.map(k=>({label:k, data:de.filter(d=>d.inferred===k)
+      .map(d=>({x:d.start_ts*1000, y:d.lambda_h})), backgroundColor:col[k],
+      borderColor:col[k], pointRadius:3.2, showLine:false}));
+  el('emDecay').hidden = de.length>0;
+  if(de.length) new Chart(el('chDecay'), {type:'scatter', data:{datasets:sets},
+                                          options:baseOpts('lambda  (air changes / h)')});
+
+  const counts = {all:de.length}; classes.forEach(k=>counts[k]=byClass[k]||0);
+  el('decayFilters').innerHTML = ['all',...classes].map(k=>
+    `<button data-f="${k}" aria-pressed="${k===decayFilter}">${k} (${counts[k]||0})</button>`).join('');
+  el('decayFilters').onclick = e => {
+    const b = e.target.closest('button'); if(!b) return;
+    decayFilter = b.dataset.f; renderDecayTable();
+  };
+  renderDecayTable();
+
+  const ep = D.episodes || [];
+  el('episodeTable').innerHTML = table(
+    ['when','room','what','confidence','verdict'],
+    ep.slice(0,80).map(r=>[dayt(r.start_ts), r.location,
+      `${r.kind} ${r.value||''}`, fmt1(r.confidence,2),
+      r.verdict ? `<span class="tag t-${r.verdict==='confirmed'?'ventilated':'unexplained'}">${r.verdict}</span>`
+                : '<span class="dimv">unreviewed</span>']));
+
+  const lb = D.labels || [];
+  el('labelTable').innerHTML = table(
+    ['from','to','room','kind','value'],
+    lb.map(r=>[dayt(r.start_ts), dayt(r.end_ts), r.location,
+      r.kind, `<span class="tag t-label">${r.value}</span>`]));
+}
+
+function renderDecayTable(){
+  const de = (D.decay_events||[]).filter(d=>decayFilter==='all'||d.inferred===decayFilter);
+  el('decayTable').innerHTML = table(
+    ['start','room','λ /h','±','r²','from ppm','to ppm','c_out','class','label'],
+    de.slice(0,400).map(d=>[dayt(d.start_ts), d.location, `<b>${fmt1(d.lambda_h,3)}</b>`,
+      fmt1(d.stderr,3), fmt1(d.r2,3), fmt1(d.c_start,0), fmt1(d.c_end,0), fmt1(d.c_out,0),
+      `<span class="tag t-${d.inferred}">${d.inferred}</span>`,
+      d.labelled ? `<span class="tag t-label">${d.labelled}</span>` : '<span class="dimv">—</span>']));
+}
+
+const EXPLAIN = {
+  c_out:            ['Baseline the air decays toward', 'What the sensor reads when the room has equilibrated. Above outdoor CO₂ here, because these rooms exchange air with the rest of the flat rather than with outside.'],
+  lambda_sealed:    ['Air changes per hour, window shut', 'How leaky the room is when nothing is open. 1/λ is the time constant.'],
+  lambda_open:      ['Air changes per hour, window open', 'Fitted from ventilated decays. Needs at least two before it replaces the published default.'],
+  source_ppm_h:     ['CO₂ one occupant adds per hour', 'Fitted from occupied rises. Divided into 18.7 L/h it gives the room volume.'],
+  tau_t_h:          ['Thermal time constant', 'How long the room takes to lose heat — a different quantity from the CO₂ time constant, and far larger.'],
+  volume_m3:        ['Room volume, inferred', 'From the source term alone, using no geometry at all.'],
+  volume_measured_m3:['Room volume, tape measure', 'The only figure in the system that came from outside the sensors, so the only one able to check them.'],
+  typical_people:   ['Occupants assumed', 'Taken from labels where they exist, and defaulting to one where they do not.'],
+  lambda_wind_c:    ['Wind coupling', 'Tested and refuted: leakage here does not track wind speed.'],
+};
+
+function renderLearned(){
+  const ps = D.params || [];
+  const rooms = [...new Set(ps.map(p=>p.location))];
+  el('learnedRooms').innerHTML = rooms.map(room=>{
+    const mine = ps.filter(p=>p.location===room);
+    const fitted = mine.map(p=>p.fitted_at).filter(Boolean).sort().pop();
+    const cards = mine.map(p=>{
+      const d = p.detail || {};
+      const served = p.n >= (p.param==='c_out' ? 1 : 2);
+      /* 'inferred' is not a weaker 'learned': the volume is never fitted, it is
+         the source term divided into a literature constant, so a reader should
+         not take it for a direct measurement of the room. */
+      const basis = p.param === 'volume_measured_m3' ? 'measured'
+                  : (p.value==null || p.n===0 || !served) ? 'default'
+                  : (p.param === 'volume_m3' || p.param === 'typical_people') ? 'inferred'
+                  : 'learned';
+      const [head, why] = EXPLAIN[p.param] || [p.param, ''];
+      const u = (d.uncertainty||{});
+      return `<div class="param">
+        <div class="pn">${p.param} <span class="basis b-${basis}">${basis}</span></div>
+        <div class="pv">${p.value==null?'—':fmt1(p.value, p.value<10?3:1)}<span class="pu">${p.unit||''}</span></div>
+        <div class="pm">${p.stderr!=null?'± '+fmt1(p.stderr,3)+' · ':''}n = ${p.n}</div>
+        <div class="pm" style="margin-top:6px;color:var(--mute)">${head}</div>
+        <div class="pm">${why}</div>
+        ${u.spread_1h!=null ? `<div class="pm" style="margin-top:6px">spread between events
+           <b>${fmt1(u.spread_1h,3)}</b> vs per-fit <b>${fmt1(u.precision_1h,3)}</b>
+           → <b class="warn">${u.inflation}×</b></div>` : ''}
+        ${d.method ? `<div class="pm" style="margin-top:6px">method: ${d.method}</div>` : ''}
+        ${d.agreement ? `<div class="pm" style="margin-top:6px">${d.agreement}</div>` : ''}
+      </div>`;
+    }).join('');
+    return `<div class="card" style="margin-bottom:14px">
+      <h2>${room}</h2>
+      <p class="note">Last refitted ${fitted ? dayt(fitted) : '—'}. The live system refits
+        every five minutes, so these move as events accumulate.</p>
+      <div class="grid g3">${cards}</div></div>`;
+  }).join('') || '<p class="note">no parameters fitted yet</p>';
+}
+
+function renderSystem(){
+  const co = D.collectors || [];
+  el('collectorTable').innerHTML = table(
+    ['collector','runs','ok','err','idle','avg ms','last run'],
+    co.map(r=>[r.name, fmtN(r.runs), `<span class="good">${fmtN(r.ok)}</span>`,
+      r.err ? `<span class="bad">${fmtN(r.err)}</span>` : '0',
+      fmtN(r.idle), fmtN(r.avg_ms), dayt(r.last_run)]));
+
+  const dv = D.devices || [];
+  el('deviceTable').innerHTML = table(
+    ['node','last seen','accepted','rejected','uptime','reboots'],
+    dv.map(r=>[r.device, dayt(r.last_seen), fmtN(r.accepted_total), fmtN(r.rejected_total),
+      r.up_s ? fmt1(r.up_s/3600)+' h' : '—', fmtN(r.reboots)]));
+
+  const st = D.streams || [];
+  el('streamTable').innerHTML = table(
+    ['source','metric','location','rows','unit','first','last'],
+    st.map(r=>[r.source, r.metric, r.location, fmtN(r.n), r.unit||'',
+      day(r.first_ts), day(r.last_ts)]));
+
+  const fe = D.forecast_error || [];
+  const hs = [...new Set(fe.map(r=>r.horizon_s))].sort((a,b)=>a-b);
+  const pal = ['#3fb97f','#4f93e8','#e2a23b'];
+  lineChart('chErr','emErr', hs.map((h,i)=>({
+    label: mins(h), color: pal[i%3],
+    data: fe.filter(r=>r.horizon_s===h).map(r=>[Date.parse(r.day+'T12:00:00Z')/1000, r.mae])
+  })), 'mean abs error, ppm');
+}
+
+/* ---------------------------------------------------------------- shell */
+const RENDER = {overview:renderOverview, air:renderAir, events:renderEvents,
+                learned:renderLearned, system:renderSystem};
+const drawn = {};
+
+function show(v){
+  document.querySelectorAll('nav button').forEach(b=>
+    b.setAttribute('aria-selected', String(b.dataset.v===v)));
+  document.querySelectorAll('.view').forEach(s=>s.hidden = s.id !== 'v-'+v);
+  if(!drawn[v]){ drawn[v] = true; try{ RENDER[v](); }catch(e){ console.error(v, e); } }
+  /* opened straight off disk the page may have no navigable URL, and replaceState
+     then throws - which must not stop the view being drawn */
+  try{ history.replaceState(null, '', '#'+v); }catch(e){}
+}
+
+document.querySelector('nav').onclick = e => {
+  const b = e.target.closest('button'); if(b) show(b.dataset.v);
+};
+
+(async function(){
+  try{ await load(); }
+  catch(e){
+    el('masthead').innerHTML = '<span class="bad">could not load data</span> — '
+      + 'open this page from a running dashboard, or use the exported snapshot.';
+    return;
+  }
+  el('mode').textContent = LIVE ? 'live' : 'snapshot';
+  el('mode').className = 'badge ' + (LIVE ? 'live' : 'snap');
+  const t = D.totals || {};
+  el('masthead').innerHTML = LIVE
+    ? `reading the live database · ${fmtN(t.observations)} observations`
+    : `frozen ${dayt(D.generated_at)} · ${fmtN(t.observations)} observations over ${fmt1(t.span_days)} days`;
+  el('foot').innerHTML = (LIVE
+      ? 'Live view of the local database. '
+      : `Static snapshot taken ${dayt(D.generated_at)}; charts cover the last ${D.days} days. `)
+    + 'Imperial College London DE4 — Sensing &amp; Internet of Things. '
+    + 'Two ESP32 + SCD40 nodes, an optical particle counter, a wearable ring, '
+    + 'Open-Meteo and DEFRA AURN. '
+    + (LIVE ? '<a href="/console">engineering console →</a>'
+            : 'No tokens, alert topics or per-minute cardiac data are included in this file.');
+  const want = (location.hash || '').slice(1);
+  show(want in RENDER ? want : 'overview');
+})();
+</script>
+</body></html>

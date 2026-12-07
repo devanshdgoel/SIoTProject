@@ -5,8 +5,10 @@ Local monitoring dashboard: a read-mostly JSON API over the project database plu
 the single-page UI in index.html. Runs as its own process (WAL lets it read while
 `main.py collect` writes). Binds to 127.0.0.1 only because it exposes health data.
 
-  GET  /                     the page
+  GET  /                     the presentation dashboard (public.html)
+  GET  /console              the engineering console (index.html)
   GET  /api/state            collectors, storage, devices, analysis, display, config
+  GET  /api/skill            forecast error against persistence, split by basis
   GET  /api/series           downsampled time series for one metric
   POST /api/run/<collector>  run one collector now (not scd40)
   POST /api/display          write a TEST display state (pet preview / hardware test)
@@ -28,6 +30,7 @@ from collectors.base import run_collector
 from config import settings
 
 INDEX = Path(__file__).with_name("index.html")
+PUBLIC = Path(__file__).with_name("public.html")   # the page meant to be shown to people
 CHART_JS = Path(__file__).with_name("chart.min.js")   # Chart.js 4.4.1, bundled so the page works offline
 EXPRESSIONS = settings.EXPRESSIONS      # shared with the node firmware
 LABEL_KINDS = ["window", "door", "occupancy", "cooking"]
@@ -404,6 +407,8 @@ def make_handler(db, collectors):
             u = urlparse(self.path)
             try:
                 if u.path == "/":
+                    return self._send(200, PUBLIC.read_bytes(), "text/html; charset=utf-8")
+                if u.path in ("/console", "/console/"):
                     return self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
                 if u.path == "/chart.min.js":
                     return self._send(200, CHART_JS.read_bytes(), "application/javascript")
@@ -414,6 +419,8 @@ def make_handler(db, collectors):
                         "open": _rows_of(db.episodes(limit=40)),
                         "accuracy": _rows_of(db.episode_accuracy()),
                         "judged": _rows_of(db.episodes(verdict=None, limit=200))})
+                if u.path == "/api/skill":
+                    return self._send(200, db.forecast_skill(days=3650))
                 if u.path == "/api/rooms":
                     return self._send(200, rooms_state(db))
                 if u.path == "/api/nights":

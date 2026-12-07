@@ -1116,6 +1116,23 @@ def cmd_dashboard(args, db):
     serve(db, COLLECTORS, args.port)
 
 
+def cmd_snapshot(args, db):
+    """Freeze the dashboard into one file that opens without a server.
+
+    The markers get a URL, not a checkout, so the dashboard has to survive being
+    read from a repository with nothing running behind it. This writes the same
+    page the server serves, with the data and Chart.js inlined."""
+    from dashboard import snapshot
+    path, size, snap = snapshot.freeze(db, COLLECTORS, args.out, args.days)
+    t = snap["totals"]
+    print(f"{path}  ({size/1e6:.2f} MB)")
+    print(f"  {t['observations']:,} observations over {t['span_days']} days, "
+          f"{t['streams']} streams")
+    print(f"  {t['decay_events']} decay events, {len(snap['params'])} learned parameters, "
+          f"{t['labels']} labels, {len(snap.get('series', {}))} charted series")
+    print("  open it by double-clicking: no server, no database, no network")
+
+
 def cmd_simulate(args, db):
     sim = scd40.SimBackend()
     end = int(time.time()) // 60 * 60
@@ -1188,6 +1205,9 @@ def main():
     p.add_argument("--settle", type=int, default=20, help="minutes to drop after a move")
     p.set_defaults(fn=cmd_offset)
     p = sub.add_parser("dashboard"); p.add_argument("--port", type=int); p.set_defaults(fn=cmd_dashboard)
+    p = sub.add_parser("snapshot", help="freeze the dashboard into docs/dashboard.html")
+    p.add_argument("--out"); p.add_argument("--days", type=int, default=14)
+    p.set_defaults(fn=cmd_snapshot)
     p = sub.add_parser("simulate"); p.add_argument("--days", type=int, default=7); p.set_defaults(fn=cmd_simulate)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
