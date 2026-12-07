@@ -183,8 +183,10 @@ footer{color:var(--dim);font-size:11.5px;margin-top:30px;padding-top:14px;
     <h2>Sleep, from the ring</h2>
     <p class="note">The ring's measured sleep window is what tells the model when the
       bedroom was occupied, so it can fit a source term without anyone labelling
-      anything. Air-quality correlations against these nights were tested and found
-      null — see the report.</p>
+      anything. Only the window length is published here: the sleep stages, score and
+      heart-rate series are personal health data the model never reads, so they stay
+      out of the snapshot. Air-quality correlations against these nights were tested
+      and found null — see the report.</p>
     <div class="scroll" id="nightsTable"></div>
   </div>
 </section>
@@ -460,10 +462,8 @@ function renderAir(){
 
   const n = D.nights || [];
   el('nightsTable').innerHTML = table(
-    ['night','slept','deep','REM','efficiency %','score','turns'],
-    n.map(r=>[r.day, r.total_sleep_s?fmt1(r.total_sleep_s/3600)+' h':'—',
-      r.deep_s?fmt1(r.deep_s/3600)+' h':'—', r.rem_s?fmt1(r.rem_s/3600)+' h':'—',
-      fmt1(r.efficiency_pct,0), fmt1(r.sleep_score,0), fmtN(r.toss_turns)]));
+    ['night','occupied window'],
+    n.map(r=>[r.day, r.total_sleep_s?fmt1(r.total_sleep_s/3600)+' h':'—']));
 }
 
 let decayFilter = 'all';

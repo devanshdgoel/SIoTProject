@@ -126,8 +126,11 @@ def build(db, collectors=None, days=DAYS):
                                          "COUNT(*) n, ROUND(AVG(ABS(actual-predicted)),1) mae "
                                          "FROM predictions WHERE actual IS NOT NULL "
                                          "GROUP BY day, horizon_s ORDER BY day")
-        out["nights"] = _rows(c, "SELECT day, total_sleep_s, deep_s, rem_s, efficiency_pct, "
-                                 "sleep_score, toss_turns FROM sleep_sessions "
+        # Only the window length leaves the machine. The sleep STAGES, efficiency,
+        # score and toss count are personal health data the model never reads - it
+        # uses the window solely to know when the bedroom was occupied - so there is
+        # no reason to publish them to anyone holding the repository link.
+        out["nights"] = _rows(c, "SELECT day, total_sleep_s FROM sleep_sessions "
                                  "ORDER BY day DESC LIMIT 30")
 
         # ---- the machine. Status counts only: an error string can carry a key.
