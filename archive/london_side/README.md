@@ -42,6 +42,14 @@ carries the same London reference sites, including North Kensington.
 
 ## Data already collected
 
-Nothing was deleted. `observations` still holds 17 days of `carbon_intensity`
-rows, and the `overflow_status` and `overflow_alerts` tables remain in the schema
-(empty). Re-enabling a collector resumes into the same series.
+Deleted, 7 December 2026. These three sources measure the world, not the air in
+the room, and carrying 8,098 rows of grid carbon through to the write-up would
+have invited the question of what they were for - to which the honest answer is
+nothing. So they are gone: 8,098 `carbon_intensity` observations, 3 stored raw
+responses, and the 248 `collector_runs` rows belonging to all three. A verified
+backup was taken first (`data/backup-20261207-0013.db`).
+
+`laqn` and `thames_water` had no observations to delete; they never returned a
+usable row. The `overflow_status` and `overflow_alerts` tables remain in the
+schema, empty. Re-enabling a collector resumes into the same series, starting
+from nothing rather than from a gap.
