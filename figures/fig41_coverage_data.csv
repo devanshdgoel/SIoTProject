@@ -1,0 +1,9 @@
+stream,hours_or_events,span_days,coverage_pct,longest_gap
+"Bedroom CO2, T, RH",611,35.5,71.8,101 h from 2026-11-25 06:00
+Bedroom particles (PMS5003),615,30.5,84.02,70 h from 2026-11-14 02:00
+"Desk CO2, T, RH",641,37.5,71.3,130 h from 2026-11-23 10:00
+Ring (Ultrahuman),1225,53.5,95.48,11 h from 2026-11-03 13:00
+Weather and air (Open-Meteo),1294,53.9,100.0,
+Reference PM (DEFRA AURN),818,34.1,100.0,
+Decays fitted,200,,,
+Episodes detected,1411,,,
