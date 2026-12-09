@@ -9,6 +9,7 @@ the single-page UI in index.html. Runs as its own process (WAL lets it read whil
   GET  /console              the engineering console (index.html)
   GET  /api/state            collectors, storage, devices, analysis, display, config
   GET  /api/skill            forecast error against persistence, split by basis
+  GET  /api/drivers          cross-source correlations: weather, sleep, particles
   GET  /api/series           downsampled time series for one metric
   POST /api/run/<collector>  run one collector now (not scd40)
   POST /api/display          write a TEST display state (pet preview / hardware test)
@@ -421,6 +422,11 @@ def make_handler(db, collectors):
                         "judged": _rows_of(db.episodes(verdict=None, limit=200))})
                 if u.path == "/api/skill":
                     return self._send(200, db.forecast_skill(days=3650))
+                if u.path == "/api/drivers":
+                    # Several seconds of pandas, so it is its own route rather
+                    # than a field on /api/state, which the page polls.
+                    from analysis import drivers
+                    return self._send(200, drivers.build(db))
                 if u.path == "/api/rooms":
                     return self._send(200, rooms_state(db))
                 if u.path == "/api/nights":

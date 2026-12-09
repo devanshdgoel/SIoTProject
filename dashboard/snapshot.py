@@ -40,6 +40,17 @@ CHART_JS = HERE / "chart.min.js"
 DAYS = 14
 MAX_POINTS = 400
 
+# The night-air-against-sleep scatter cannot be drawn from aggregates: it needs
+# one point per night, which means the ring's nightly recovery, HRV, score and
+# stage totals go into a public file. That is a wider disclosure than the rest
+# of this exporter allows, and it is the author's own data, so it sits behind one
+# switch rather than being buried in a query. Set this False to publish the
+# correlation results - the rho, the n and the p - with no nightly values behind
+# them; the scatter then draws exposure only and the tests still stand.
+PUBLISH_SLEEP_OUTCOMES = True
+SLEEP_OUTCOME_FIELDS = ("sleep_h", "efficiency_pct", "sleep_score", "deep_h",
+                        "rem_h", "toss_turns", "recovery", "hrv_ms", "rhr_bpm")
+
 SERIES = [
     ("co2_ppm", "bedroom"), ("co2_ppm", "desk"),
     ("indoor_temp_c", "bedroom"), ("indoor_temp_c", "desk"),
@@ -111,6 +122,11 @@ def build(db, collectors=None, days=DAYS):
                                  "ORDER BY event_start DESC LIMIT 60")
         out["labels"] = _rows(c, "SELECT location, kind, value, start_ts, end_ts, note "
                                  "FROM labels ORDER BY start_ts DESC")
+        # What the pet actually showed. The messages are the system's own advice and
+        # carry nothing private, so the frozen page can show them; the controls that
+        # write new ones are live-only, since there is no node to push to from a file.
+        out["display"] = _rows(c, "SELECT ts, expression, message, mode, task "
+                                  "FROM display_log ORDER BY id DESC LIMIT 40")
 
         # ---- the air itself
         for metric, loc in SERIES:
@@ -147,6 +163,18 @@ def build(db, collectors=None, days=DAYS):
                                   "up_s, reboots, reset_reason, heap FROM device_status")
 
     out["skill"] = [dict(r) for r in db.forecast_skill(days=3650)]
+
+    # Cross-source correlations. These are the only figures in the project that
+    # confront two instruments with each other, so they are computed here rather
+    # than described: the reader can see the n and the p next to the claim.
+    from analysis import drivers
+    out["drivers"] = drivers.build(db)
+    if not PUBLISH_SLEEP_OUTCOMES:
+        # The correlation tests survive - they are aggregates - but the nightly
+        # values behind them do not leave the laptop.
+        for night in out["drivers"].get("sleep", {}).get("nights", []):
+            for k in SLEEP_OUTCOME_FIELDS:
+                night.pop(k, None)
     return out
 
 
