@@ -1,21 +1,44 @@
 """
 main.py
 
-Starts the application, schedules data collection and analysis,
-handles errors, and connects the analysis outputs to the pet controller.
+The entry point for everything. It schedules collection and analysis, keeps a
+failing source from taking the others down with it, and carries the analysis
+output through to what the pet shows.
 
-Week 1 commands (collection only):
-  python main.py collect            run all collectors forever (one thread each)
-  python main.py once [name ...]    run collectors once and print the outcome
-  python main.py backfill --days 7  pull history for sources that offer it
-  python main.py status             row counts, freshness and reliability per source
-  python main.py analyse            one pass: re-fit the rooms, decide, forecast
-  python main.py label bedroom window open --last 60
-                                    tell the system what was true (calibrates it)
-  python main.py params             what the system has learned about each room
-  python main.py dashboard          monitoring UI at http://127.0.0.1:8050 (separate process)
-  python main.py simulate --days 7 --db data/sim.db
-                                    synthetic SCD40 week for developing analysis
+`collect` is the only long-running command; the rest are one-shot tools for
+inspecting, correcting or evaluating what collection has produced. They all
+share one database and one set of collector modules, so anything the scheduler
+can do by itself can also be done by hand here against the same code path.
+
+Running it:
+  collect                   run every collector forever, one thread each
+  once [name ...]           run collectors once and print the outcome
+  backfill --days 7         pull history from the sources that offer it
+  dashboard [--port N]      the UI at http://127.0.0.1:8050 (its own process)
+  snapshot                  freeze the dashboard into docs/dashboard.html
+
+Telling it what was true:
+  label bedroom window open --last 60    ground truth; outranks anything inferred
+  volume bedroom 18                      a tape-measured room volume
+
+Asking what it knows:
+  status                    rows, freshness and reliability per source
+  params                    what has been learned about each room, and how surely
+  analyse [--days 14]       one pass: re-fit the rooms, decide, forecast
+  ventilate [--room R]      tonight under each option, and when to air out
+  limits                    what this system does not know
+
+Checking whether to believe it:
+  validate [--days 21]      predict each night from a model that never saw it
+  skill                     forecast error against "assume nothing changes"
+  outdoor [--days 14]       do the independent outdoor sources agree
+  offset --a desk --b bedroom     two sensors breathing the same air
+  nodes / particles / preflight   hardware health, before trusting any of it
+
+  backup [path]             a consistent copy, through the write-ahead log
+  simulate --days 7 --db data/sim.db    a synthetic week, for developing analysis
+
+Run any of them with --db to point at another database.
 """
 
 import argparse
@@ -48,12 +71,24 @@ log = logging.getLogger("siot")
 
 
 def _job_loop(name, module, db, stop):
+    """One collector, polled on its own interval until asked to stop.
+
+    Each source gets a thread because they block on unrelated things - the ring
+    on a remote API, the nodes on their own listening socket - and one slow
+    source should not delay the rest. They never share state; the database is
+    the only thing between them, and it serialises writers itself.
+
+    `stop.wait` rather than `sleep` so a Ctrl+C is acted on within the loop
+    rather than after the next full interval.
+    """
     interval = settings.INTERVALS[name]
     while not stop.is_set():
         t0 = time.time()
         status, n, err = run_collector(name, module.collect, db)
         log.info("%-13s %-7s rows=%-5d %.1fs %s", name, status, n, time.time() - t0, err or "")
-        # fixed cadence without drift; SCD40 blocks for its own window so waits ~0
+        # Subtracting the work keeps a fixed cadence instead of drifting by one
+        # request's latency every cycle. SCD40 blocks for its own window, so its
+        # wait here is about zero.
         stop.wait(max(0.0, interval - (time.time() - t0)))
 
 
@@ -102,6 +137,13 @@ def _catch_up(db):
 
 
 def cmd_collect(args, db):
+    """The long-running command: start every collector, plus the analysis loop.
+
+    Threads are daemons so a Ctrl+C ends the process rather than waiting on a
+    collector mid-request, and the main thread does nothing but sleep and watch
+    for two things - the interrupt, and the code on disk moving ahead of what is
+    loaded in memory.
+    """
     # One collector per database. A second one does not share the work, it
     # duplicates it: two ingest servers racing for the port, two analysis loops
     # interleaving their rewrites of room_params, and two copies of every API call.
@@ -150,6 +192,8 @@ def cmd_collect(args, db):
 
 
 def cmd_once(args, db):
+    """Run each named collector exactly once, through the same path the
+    scheduler uses, so what is printed is what the loop would have logged."""
     for name in args.names or COLLECTORS:
         t0 = time.time()
         status, n, err = run_collector(name, COLLECTORS[name].collect, db)
@@ -157,10 +201,15 @@ def cmd_once(args, db):
 
 
 def cmd_backfill(args, db):
+    """Pull history from every source that offers it. Silently skips the ones
+    that do not, since asking a live sensor for last Tuesday is meaningless."""
     for name, module in COLLECTORS.items():
         if not hasattr(module, "backfill") or (args.only and name not in args.only):
             continue
         t0 = time.time()
+        # m=module binds the current module to this lambda. Without it every
+        # lambda would close over the loop variable and all of them would
+        # backfill whichever source happened to be last.
         status, n, err = run_collector(name, lambda d, m=module: m.backfill(args.days, d), db)
         print(f"{name:13s} {status:7s} rows={n:<6d} {time.time() - t0:5.1f}s {err or ''}")
 
@@ -170,6 +219,15 @@ def _fmt(ts):
 
 
 def cmd_status(args, db):
+    """What is stored and whether it is still arriving.
+
+    Two tables, because they answer different questions. The first is what the
+    database holds. The second is how the collectors have behaved, and it is
+    the one that catches the failure mode this project actually hit: a job that
+    succeeds every minute while its data goes stale, because the node behind it
+    has fallen off the network and the collector is cheerfully draining an
+    empty queue.
+    """
     obs, runs = db.status_summary()
     now = time.time()
     print(f"DB: {db.path}\n\n{'source':17s}{'metric':26s}{'loc':8s}{'kind':9s}{'n':>7s}  {'first (UTC)':12s}{'last (UTC)':12s}")
@@ -860,6 +918,15 @@ def cmd_params(args, db):
 
 
 def cmd_analyse(args, db):
+    """One analysis pass by hand, printing everything it worked out on the way.
+
+    The same call the collector makes every five minutes, so this is not a
+    simulation of the pass - it re-fits the rooms and writes the result. It
+    exists because the scheduled version only logs its conclusion, and when a
+    room learns something surprising the interesting part is the arithmetic
+    underneath: how many decays survived screening, what the baseline came to,
+    which parameters are the room's own and which are still defaults.
+    """
     out = analysis_human.run(db, relearn_days=args.days)
     if out.get("skipped"):
         print(out["skipped"] + " - nothing done here")
@@ -1112,6 +1179,8 @@ def cmd_ventilate(args, db):
 
 
 def cmd_dashboard(args, db):
+    """Serve the dashboard. Meant to be its own process, alongside `collect`:
+    WAL mode lets it read the database while collection keeps writing."""
     from dashboard.server import serve
     serve(db, COLLECTORS, args.port)
 
@@ -1134,6 +1203,12 @@ def cmd_snapshot(args, db):
 
 
 def cmd_simulate(args, db):
+    """Fill a database with a synthetic week, for developing the analysis.
+
+    Point it at a scratch file with --db. The simulated rows are stored exactly
+    like real ones and carry nothing marking them as fake, so writing them into
+    the live database would contaminate every fit in the project.
+    """
     sim = scd40.SimBackend()
     end = int(time.time()) // 60 * 60
     start = end - args.days * 86400
@@ -1145,6 +1220,13 @@ def cmd_simulate(args, db):
 
 
 def main():
+    """Wire up the subcommands and dispatch.
+
+    Each parser stores its handler in `fn`, so the dispatch at the bottom is one
+    line and adding a command means adding a parser, not editing an if-chain.
+    Every handler takes (args, db) and is given a Database built from --db, so
+    any command can be pointed at a copy or a simulation without special-casing.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", help="database path (default: settings.DB_PATH)")
     sub = ap.add_subparsers(dest="cmd", required=True)

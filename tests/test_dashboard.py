@@ -1,4 +1,14 @@
-"""Dashboard API tests: real server on an ephemeral port, temporary database, fake collectors."""
+"""Dashboard API tests.
+
+A real server on a real socket, not a mocked request object. The dashboard's
+job is to be correct over HTTP - status codes, headers, JSON shapes - and a
+test that calls the handler functions directly would pass while the thing a
+browser talks to was broken. Port 0 asks the OS for any free port, so these can
+run while the actual dashboard is up.
+
+The database is a temporary file per test and the collectors are fake, so
+nothing here touches the real record or makes a network request.
+"""
 
 import threading
 import time
@@ -12,6 +22,12 @@ from storage.database import Database
 
 
 class FakeCollector:
+    """Stands in for a real collector: one observation, timestamped now.
+
+    Registered twice in the fixture, once as "fake" and once as "scd40", so one
+    class covers both the runnable case and the case the server must refuse.
+    """
+
     SOURCE = "fake"
 
     @staticmethod
@@ -34,6 +50,14 @@ H = {"X-Requested-With": "dashboard"}
 
 
 def test_state_series_and_run(server):
+    """A collector goes from idle to good once it has actually stored something.
+
+    The point is the health verdict, not the row count. "idle" has to mean
+    never run and "good" has to mean fresh data arrived, because that
+    distinction is the only thing standing between the page and the failure
+    this project hit for ten hours: a collector reporting success every minute
+    with nothing behind it.
+    """
     db, url = server
     s = requests.get(url + "/api/state").json()
     assert {c["name"]: c["health"] for c in s["collectors"]} == {"fake": "idle", "scd40": "idle"}
@@ -46,6 +70,16 @@ def test_state_series_and_run(server):
 
 
 def test_post_guards_and_display(server):
+    """Every way a write should be refused, and the one way it should not.
+
+    The first assertion is the important one. The server binds to 127.0.0.1,
+    which keeps the network out but not the browser: any page the user has open
+    can POST to localhost. The X-Requested-With header is what stops that, and
+    a test that always sent it would never notice if the check were removed.
+
+    The last pair checks that a hand-pushed face is stored with mode "test", so
+    it can never later be counted as a decision the system made.
+    """
     db, url = server
     assert requests.post(url + "/api/run/fake").status_code == 403                    # no CSRF header
     assert requests.post(url + "/api/run/scd40", headers=H).status_code == 404        # not runnable

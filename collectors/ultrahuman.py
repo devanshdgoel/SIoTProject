@@ -59,6 +59,19 @@ def fetch_day(day):
 
 
 def _sleep_row(day, obj, now):
+    """Flatten one night's sleep object into a sleep_sessions row.
+
+    Written defensively on purpose. The API nests almost every scalar inside a
+    one-key object - total_sleep.seconds, sleep_score.score - and omits the
+    wrapper entirely on a night the ring did not score, so a plain
+    obj["sleep_score"]["score"] raises on exactly the nights worth keeping. The
+    `or {}` before each lookup turns a missing section into a missing field
+    instead of a lost night.
+
+    The stage graph is stored as JSON rather than exploded into its own table:
+    nothing in the analysis reads individual stage transitions yet, and keeping
+    the sequence intact means it is still there if something ever does.
+    """
     seg = lambda t: next((s["stage_time"] for s in obj.get("sleep_stages") or []  # noqa: E731
                           if s.get("type") == t), None)
     graph = (obj.get("sleep_graph") or {}).get("data") or []
@@ -112,6 +125,19 @@ def parse_day(day, payload, now=None, keep=None):
 
 
 def collect(db=None, days_back=1):
+    """Fetch today and yesterday, every time.
+
+    Yesterday is re-fetched on every poll because the ring uploads through the
+    phone and a night often lands hours after it ended - sometimes after
+    midnight has already moved the date on. Asking only for today would lose
+    any night that synced late. Re-fetching is free because storage keys on the
+    reading's own identity, so a day pulled fifty times is still one set of
+    rows; see Database.save_result.
+
+    Dates are local, not UTC: the API's day boundary follows the user's
+    timezone, and asking for the UTC date would request the wrong day for part
+    of every evening.
+    """
     tz = ZoneInfo(settings.USER_TZ)
     today = datetime.now(tz).date()
     result = CollectResult(SOURCE)

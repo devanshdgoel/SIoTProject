@@ -62,8 +62,23 @@ def _spearman(x, y):
     return {"n": n, "rho": round(rho, 3), "p": round(p, 4)}
 
 
+# ----------------------------------------------------------------------------
+# The next three functions compute a t-distribution p-value from scratch. scipy
+# is a dependency of the analysis package but NOT of the dashboard, which calls
+# this module on a request thread; importing scipy there costs a second of
+# start-up and pulls a large stack into a process that exists to serve JSON. The
+# maths is standard and short enough to carry.
+#
+# The chain is: p-value <- upper tail of t <- regularised incomplete beta <- its
+# continued fraction. Each is a textbook identity; see Numerical Recipes 6.4.
+# ----------------------------------------------------------------------------
 def _t_sf(t, df):
-    """Upper tail of Student's t, by the incomplete beta, to avoid scipy here."""
+    """Upper tail of Student's t: the probability of exceeding `t` by chance.
+
+    Uses the identity that relates the t tail to the incomplete beta with the
+    substitution x = df / (df + t^2), which maps a t of zero to x = 1 and a
+    large t towards x = 0.
+    """
     if df <= 0:
         return float("nan")
     x = df / (df + t * t)
@@ -71,7 +86,14 @@ def _t_sf(t, df):
 
 
 def _betainc(a, b, x):
-    """Regularised incomplete beta I_x(a,b), continued fraction (NR 6.4)."""
+    """Regularised incomplete beta I_x(a,b), by continued fraction (NR 6.4).
+
+    The fraction converges quickly on one side of x = (a+1)/(a+b+2) and slowly
+    on the other, so the branch below evaluates the mirrored problem and uses
+    the symmetry I_x(a,b) = 1 - I_(1-x)(b,a) rather than grinding through the
+    slow case. Logarithms throughout: the gamma functions overflow a float
+    directly at quite modest degrees of freedom.
+    """
     if x <= 0:
         return 0.0
     if x >= 1:
@@ -85,6 +107,21 @@ def _betainc(a, b, x):
 
 
 def _betacf(a, b, x, iters=200, eps=3e-12):
+    """Lentz's method for the continued fraction behind _betainc.
+
+    Transcribed from Numerical Recipes 6.4 and deliberately left in its
+    published shape, variable names included, so it can be checked line by line
+    against the source rather than against a tidied version of it.
+
+    The algorithm evaluates the fraction forwards, carrying a numerator ratio
+    `c` and a denominator ratio `d` and multiplying their product into `h` one
+    term at a time. Each iteration does this twice because the fraction's even
+    and odd terms have different forms. The 1e-30 floors are Lentz's fix for the
+    one failure mode of the method: a term that lands exactly on zero would
+    divide and take the whole result to infinity, so zero is nudged to something
+    negligible instead. It converges in well under ten passes at the degrees of
+    freedom seen here; `iters` is a backstop, not a working limit.
+    """
     qab, qap, qam = a + b, a + 1.0, a - 1.0
     c, d = 1.0, 1.0 - qab * x / qap
     d = 1e-30 if abs(d) < 1e-30 else d

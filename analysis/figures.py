@@ -400,6 +400,16 @@ def fig_cooking(db, out):
 
 
 def main(outdir=None):
+    """Draw every exploratory figure, skipping the ones the data cannot support.
+
+    These are the working figures, not the report's: they are regenerated
+    constantly while the record grows, and most of them need something that may
+    not exist yet - a fitted decay, a scored forecast, a night with the window
+    open. A missing prerequisite is normal, so each figure is attempted
+    independently and a failure prints a line and moves on. Aborting the batch
+    because the eighth figure has nothing to draw would be the wrong trade here;
+    the report figures in figures/ are the ones held to a stricter standard.
+    """
     style()
     db = Database()
     out = Path(outdir) if outdir else Path(db.path).parent / "figures"

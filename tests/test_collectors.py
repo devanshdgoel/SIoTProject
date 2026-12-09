@@ -1,4 +1,14 @@
-"""Offline tests: parsers and storage behaviour, no network or hardware needed."""
+"""Collector and storage tests. No network, no hardware, no clock.
+
+Everything here runs against a payload written out in the test or a temporary
+database, so the suite gives the same answer on a laptop with no sensors
+attached as it does on the machine actually collecting. A test that needed the
+ring's API to be up would fail for reasons that have nothing to do with this
+code, and would stop being run.
+
+NOW is a fixed timestamp rather than time.time() for the same reason: a test
+that depends on what time it is passes all day and fails at midnight.
+"""
 
 import pytest
 

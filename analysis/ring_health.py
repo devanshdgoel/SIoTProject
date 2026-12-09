@@ -152,7 +152,22 @@ def build_nights(con, room="bedroom"):
 
 
 def partial_spearman(x, y, controls):
-    """Spearman of x,y with `controls` linearly removed from the ranks."""
+    """Spearman of x and y with `controls` linearly removed, all on ranks.
+
+    Everything is ranked first and the regression is done on the ranks, so the
+    adjustment inherits Spearman's indifference to the shape of a distribution:
+    a single very stuffy night cannot drag the result the way it would in a
+    correlation of raw values. The residuals of x and y against the controls are
+    then correlated, which is what "with duration held constant" means here.
+
+    Returns (rho, p, n). The degrees of freedom lose one per control, because a
+    control that is itself estimated from these nights costs information - which
+    is the whole reason adjustment widens the interval rather than narrowing it.
+
+    The guard refuses fewer than 8 usable nights plus one per control. That is
+    not a significance threshold, it is the point below which the number stops
+    meaning anything at all.
+    """
     mask = np.isfinite(x) & np.isfinite(y)
     for z in controls:
         mask &= np.isfinite(z)
@@ -160,6 +175,8 @@ def partial_spearman(x, y, controls):
     if k < 8 + len(controls):
         return np.nan, np.nan, k
     rx, ry = stats.rankdata(x[mask]), stats.rankdata(y[mask])
+    # The column of ones is the intercept; without it the residuals are forced
+    # through the origin and the correlation is wrong rather than merely noisy.
     Z = np.column_stack([np.ones(k)] + [stats.rankdata(z[mask]) for z in controls])
 
     def resid(v):
@@ -172,7 +189,21 @@ def partial_spearman(x, y, controls):
 
 
 def _bh(d):
-    """Benjamini-Hochberg q within one arm (step-up, monotone from the top)."""
+    """Benjamini-Hochberg q within one arm (step-up, monotone from the top).
+
+    Testing thirteen outcomes against several exposures guarantees a few p
+    values under 0.05 from noise alone, so a raw p is not evidence here. BH
+    controls the share of claimed findings expected to be false, which is the
+    right question for a screen: Bonferroni would control the chance of ANY
+    false finding, and on a single-subject study with this many tests it would
+    reject everything including a real effect.
+
+    The reversed cumulative minimum enforces monotonicity - a q may never be
+    larger than the q of a less significant test - which is the step-up part.
+    Applied within an arm, never across all four: the arms were declared in
+    advance as separate questions, and pooling them would punish the CO2 tests
+    for the existence of the outdoor ones.
+    """
     d = d.sort_values("p").reset_index(drop=True)
     raw = (d.p * len(d) / (d.index + 1)).values
     d["q"] = np.minimum.accumulate(raw[::-1])[::-1].clip(0, 1).round(3)
@@ -180,6 +211,13 @@ def _bh(d):
 
 
 def arm(nights, exposures, controls, label, show=10):
+    """Run one pre-declared arm: every exposure against every outcome.
+
+    Each pair is reported twice, raw and adjusted for this arm's controls, and
+    both are printed whether they pass or fail. Reporting only the survivors
+    would turn a screen into a fishing expedition, and the failures are the
+    finding in this project: see section 4.5.
+    """
     rows = []
     Z = [nights[c].values for c in controls if c in nights]
     for e in exposures:
@@ -188,6 +226,9 @@ def arm(nights, exposures, controls, label, show=10):
         for o in OUTCOMES:
             if o not in nights:
                 continue
+            # Pairwise-complete: a night missing this outcome is dropped from
+            # this pair only. Dropping it everywhere would quietly shrink every
+            # other test to the size of the sparsest ring field.
             m = nights[e].notna() & nights[o].notna()
             if m.sum() < 8:
                 continue
@@ -305,6 +346,15 @@ def robustness(nights, exposure="co2_rise_rate",
 
 
 def main(argv=None):
+    """Build the night table, run the four arms in their declared order, then
+    the robustness checks and the within-night negative control.
+
+    The order is the point. The arms are fixed in the source, above the data, so
+    the analysis cannot be reordered after seeing which one looked promising.
+    Every control for an indoor arm includes total_sleep_h, because time in the
+    room drives both the exposure and most of the ring's outcomes and is the
+    confounder this study lives or dies by.
+    """
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default="data/siot.db")
@@ -312,6 +362,8 @@ def main(argv=None):
     ap.add_argument("--csv", help="write the per-night table here")
     a = ap.parse_args(argv)
 
+    # Opened read-only. This script is run by hand, often while collection is
+    # running, and an analysis has no business being able to write.
     con = sqlite3.connect("file:%s?mode=ro" % a.db, uri=True)
     nights = build_nights(con, a.room)
     have = int(nights.get("co2_rise_rate", pd.Series(dtype=float)).notna().sum())

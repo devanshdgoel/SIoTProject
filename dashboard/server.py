@@ -45,10 +45,24 @@ def _rows(c, q, *args):
 
 # ---------------------------------------------------------------- state
 def collectors_state(c, collectors, now):
+    """One health row per enabled collector.
+
+    Health is judged on the DATA, not on the run. A collector can return HTTP 200
+    on every attempt and still be useless if the API is serving yesterday's
+    numbers, so "did it run" and "is the data fresh" are separate questions and
+    the second one decides. Each row also carries the evidence behind the verdict
+    - run counts, latencies, the failure streak, the last error - so the page can
+    show why without a second query.
+    """
+    # Newest stored timestamp per source, in one pass rather than per collector.
+    # Forecasts are excluded: a forecast row is dated in the FUTURE, so counting
+    # it would make a dead collector look perfectly fresh.
     newest = {r["source"]: r["t"] for r in c.execute(
         "SELECT source, MAX(ts) t FROM observations WHERE kind!='forecast' GROUP BY source")}
     out = []
     for name, module in collectors.items():
+        # 200 runs is a few days for the slow sources and a few hours for the
+        # fast ones; enough for a streak and a latency spread either way.
         recent = _rows(c, "SELECT started_at, duration_ms, status, n_rows, error FROM collector_runs "
                           "WHERE collector=? ORDER BY started_at DESC LIMIT 200", name)
         last = recent[0] if recent else None
@@ -56,14 +70,25 @@ def collectors_state(c, collectors, now):
         ok_ms = sorted(r["duration_ms"] for r in day if r["status"] == "ok")
         last_ok = next((r["started_at"] for r in recent if r["status"] == "ok"), None)
         last_err = next((r for r in recent if r["status"] == "error"), None)
+
+        # How many failures in a row, counting back from now. One failure is
+        # weather; twenty is a broken token or a dead sensor, and the page
+        # colours them differently.
         streak = 0
         for r in recent:
             if r["status"] != "error":
                 break
             streak += 1
+
+        # A module may store under a different name than it runs under (aurn
+        # runs as "aurn" and stores as "defra_aurn"), so ask it rather than
+        # assuming the two match.
         data_ts = newest.get(getattr(module, "SOURCE", name))
         limit = settings.STALE_AFTER_S.get(name, 3600)
         age = now - data_ts if data_ts else None
+
+        # Ordered worst-explanation-first: a source that is switched off is idle
+        # rather than broken, and an outright error outranks mere staleness.
         if last is None:
             health, why = "idle", "never run"
         elif last["status"] == "skipped":
@@ -91,6 +116,13 @@ def collectors_state(c, collectors, now):
 
 
 def storage_state(c, now, db_path):
+    """What is actually in the database, and how complete it is.
+
+    The useful question is not "how many rows" but "how many of the rows that
+    SHOULD exist", so each metric is scored against the cadence it is supposed
+    to arrive at. The gap list is the same question asked the other way round:
+    where the record has holes big enough to matter.
+    """
     db_path = Path(db_path)
     tot = c.execute("""SELECT SUM(kind!='forecast') obs, SUM(kind='forecast') fc,
                               SUM(quality='partial') partial, SUM(quality='suspect') suspect
@@ -106,17 +138,31 @@ def storage_state(c, now, db_path):
         m["last_value"] = c.execute(
             "SELECT value FROM observations WHERE source=? AND metric=? AND location=? AND kind=? "
             "ORDER BY ts DESC LIMIT 1", (m["source"], m["metric"], m["location"], m["kind"])).fetchone()[0]
+        # Completeness is measured against the stream's own span, not against
+        # the whole project: a source added last week should not be reported as
+        # 20% complete for having missed the fortnight before it existed.
         period = settings.EXPECTED_PERIOD_S.get(m["metric"])
         if period and m["last_ts"] > m["first_ts"]:
             expected = (m["last_ts"] - m["first_ts"]) / period + 1
             m["completeness"] = round(min(1.0, m["n"] / expected), 3)
+
+    # Integer division by 86400 buckets by UTC day, which is what the sparkline
+    # on the page wants.
     per_day = _rows(c, """SELECT source, ts/86400 d, COUNT(*) n FROM observations
                           WHERE kind!='forecast' AND ts>=? GROUP BY source, d ORDER BY d""", now - 14 * 86400)
     co2 = c.execute("SELECT MIN(ts), MAX(ts), COUNT(*) FROM observations WHERE metric='co2_ppm'").fetchone()
+
+    # The ten worst holes in the CO2 record. LAG gives each row its predecessor's
+    # timestamp, so the subtraction is the interval; 300 s is five missed
+    # readings at the one-minute cadence, which is the point a decay fit starts
+    # to care.
     gaps = _rows(c, """SELECT prev_ts gap_start, ts gap_end, ts-prev_ts gap_s FROM (
                          SELECT ts, LAG(ts) OVER (ORDER BY ts) prev_ts FROM observations
                          WHERE metric='co2_ppm' AND ts>=?) WHERE ts-prev_ts>300
                        ORDER BY gap_s DESC LIMIT 10""", now - 14 * 86400)
+
+    # The write-ahead log and its index are real disk the project is using, so
+    # the glob counts siot.db, siot.db-wal and siot.db-shm, not just the first.
     size = sum(p.stat().st_size for p in db_path.parent.glob(db_path.name + "*") if p.is_file())
     return {
         "db_path": str(db_path), "db_bytes": size, "observations": tot["obs"] or 0, "forecast_rows": tot["fc"] or 0,
@@ -128,6 +174,13 @@ def storage_state(c, now, db_path):
 
 
 def component_state():
+    """Which modules of the project are real and which are still empty.
+
+    Counting top-level definitions is a crude measure of "implemented", but it
+    is an honest one and it cannot be gamed by leaving a file full of comments.
+    A file that will not parse is reported as an error rather than as a stub,
+    because the two call for very different responses.
+    """
     base = Path(settings.BASE_DIR)
     out = {}
     for d in COMPONENT_DIRS:
@@ -136,6 +189,8 @@ def component_state():
             if f.name == "__init__.py":
                 continue
             try:
+                # Parsed, not imported: importing would run module-level code
+                # and a half-finished module could take the dashboard with it.
                 tree = ast.parse(f.read_text(encoding="utf-8"))
                 n = sum(isinstance(x, (ast.FunctionDef, ast.ClassDef)) for x in ast.walk(tree))
             except SyntaxError:
@@ -147,6 +202,17 @@ def component_state():
 
 
 def full_state(db, collectors):
+    """Everything the console page needs, in one request.
+
+    The page polls this on a timer, so it is deliberately one connection and
+    one snapshot: a dozen separate endpoints would each see the database at a
+    slightly different moment and the page would show rows that never coexisted.
+    Every list is capped, since the page shows a window and not a history.
+
+    The expensive cross-source work (drivers, skill) is NOT here. It lives on
+    its own routes because it takes seconds, and nothing that takes seconds
+    belongs on a path that fires every few seconds.
+    """
     now = int(time.time())
     with db.conn() as c:
         cols = collectors_state(c, collectors, now)
@@ -359,6 +425,14 @@ def nights_state(db, limit=14):
 
 
 def series(db, q):
+    """One metric as a time series, downsampled to something a browser can draw.
+
+    Every span is clamped before it reaches SQL - a month of history, three days
+    ahead - so a hand-edited query string cannot ask the server to read the whole
+    table into memory. The result is capped at 500 points by averaging into equal
+    time buckets, which is enough for a line on screen and keeps the response
+    small enough to poll.
+    """
     metric = q["metric"][0]
     hours = min(float(q.get("hours", ["24"])[0]), 24 * 30)
     ahead = min(float(q.get("ahead", ["0"])[0]), 72)
@@ -391,11 +465,22 @@ def series(db, q):
 
 # ---------------------------------------------------------------- http
 def make_handler(db, collectors):
+    """Build the request handler, closing over the database and the collectors.
+
+    A closure rather than class attributes because BaseHTTPRequestHandler is
+    instantiated fresh for every request by the server, so there is nowhere to
+    hand it arguments.
+    """
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
+            # Silenced: the default writes a line to stderr per request, and the
+            # page polls several endpoints every few seconds.
             pass
 
         def _send(self, code, body, ctype="application/json"):
+            # no-store because every response here is a live reading. A cached
+            # dashboard showing five-minute-old air as current is worse than no
+            # dashboard.
             data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -405,6 +490,12 @@ def make_handler(db, collectors):
             self.wfile.write(data)
 
         def do_GET(self):
+            """Serve the two pages, the bundled chart library, and the read API.
+
+            Everything readable is a GET and nothing here writes, so these need
+            no header check: the worst a cross-site page can do is read health
+            data off a server already bound to the loopback interface.
+            """
             u = urlparse(self.path)
             try:
                 if u.path == "/":
@@ -440,6 +531,16 @@ def make_handler(db, collectors):
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            """The four things the page may change: run a collector, push a test
+            face, record a label, re-run the analysis.
+
+            Binding to the loopback interface keeps the network out but not the
+            browser: any page the user has open can POST to 127.0.0.1. The
+            header below is the guard. A cross-site form cannot set a custom
+            header at all, and a cross-site fetch that sets one triggers a CORS
+            preflight this server never answers, so the request dies before it
+            arrives. Every handler validates its own input again regardless.
+            """
             if self.headers.get("X-Requested-With") != "dashboard":
                 return self._send(403, {"error": "forbidden"})
             u = urlparse(self.path)
@@ -448,11 +549,18 @@ def make_handler(db, collectors):
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 if u.path.startswith("/api/run/"):
                     name = u.path.rsplit("/", 1)[1]
+                    # scd40 is excluded on purpose: it is not a pull like the
+                    # others but a listener the nodes push into, and "running"
+                    # it would mean binding its port a second time.
                     if name not in collectors or name == "scd40":
                         return self._send(404, {"error": "unknown or non-runnable collector"})
                     status, rows, err = run_collector(name, collectors[name].collect, db)
                     return self._send(200, {"status": status, "rows": rows, "error": err})
                 if u.path == "/api/label":
+                    # A label is ground truth and outranks everything the system
+                    # inferred, so it is the one write here worth being strict
+                    # about: a mistyped kind or a backwards interval would be
+                    # believed over the data for the next fortnight.
                     try:
                         start, end = int(body["start_ts"]), int(body["end_ts"])
                     except (KeyError, TypeError, ValueError):
@@ -500,6 +608,9 @@ def make_handler(db, collectors):
                     expr, msg = str(body.get("expression", "")), str(body.get("message", ""))[:120]
                     if expr not in EXPRESSIONS or not msg:
                         return self._send(400, {"error": "bad expression/message"})
+                    # mode="test" is what keeps the evaluation honest. A face
+                    # pushed by hand is recorded as pushed by hand, so it can
+                    # never be counted later as something the system decided.
                     db.set_display(expr, msg, mode="test")
                     return self._send(200, {"ok": True})
             except (ValueError, TypeError):

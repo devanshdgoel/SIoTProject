@@ -51,6 +51,18 @@ ROOM_RE = re.compile(r"[a-z0-9_-]{1,20}")   # room names become observation loca
 # Backends: each yields (co2_ppm, temp_c, rh_pct) tuples via read_window()
 # --------------------------------------------------------------------------
 class AdafruitBackend:
+    """Sensor wired straight to the I2C pins of the machine running this code.
+
+    Used when the host IS the sensor node - a Raspberry Pi with the SCD40 on its
+    header - rather than the arrangement actually deployed, where ESP32 nodes
+    push over WiFi. Kept because it is the simplest possible configuration and
+    the one worth falling back to if the network side ever has to be abandoned.
+
+    Self-calibration is disabled here for the same reason as in the firmware:
+    it assumes the sensor sees outdoor air weekly, which is false in an occupied
+    bedroom, and it would quietly rewrite the baseline every fit depends on.
+    """
+
     def __init__(self):
         try:
             import adafruit_scd4x
@@ -79,6 +91,17 @@ class AdafruitBackend:
 
 
 class SerialBackend:
+    """A node on the end of a USB cable, printing "co2,temp,rh" a line at a time.
+
+    The debugging path: no WiFi, no clock sync, no ingest server, so when a
+    reading looks wrong there is one less layer to suspect. It ignores lines it
+    cannot parse rather than failing, because a board prints a boot banner
+    before it prints data and that is not an error.
+
+    set_pressure does nothing: pressure compensation is sent to the sensor by
+    the firmware, and over a one-way serial link there is nowhere to send it.
+    """
+
     def __init__(self):
         try:
             import serial
@@ -512,6 +535,22 @@ def summarise(samples, ts, window_s=settings.SCD40_WINDOW_S, location=settings.S
 
 
 def collect(db=None):
+    """One collection, whichever way the sensor is attached.
+
+    Two shapes behind one call. A PUSH backend (the deployed one) runs its own
+    ingest server and has been accumulating whatever the nodes sent since the
+    last call, so collecting means draining a queue and returns instantly - and
+    returns nothing at all on a quiet minute, which run_collector records as
+    "empty" rather than "ok" precisely so a dead node is visible.
+
+    A PULL backend is a sensor this process can read directly, so collecting
+    means standing there for a whole window listening to it.
+
+    The timestamp is floored to the window boundary so a minute's readings carry
+    the minute they belong to rather than the instant the loop happened to
+    finish. Without it the same minute collected twice would land on two
+    timestamps and the de-duplication in storage would not fire.
+    """
     backend = _get_backend(db)
     if hasattr(backend, "drain"):                 # push-style node: store whatever arrived
         result = CollectResult(SOURCE)

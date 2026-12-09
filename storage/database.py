@@ -20,11 +20,29 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 
 
 def _insert(c, table, row, verb="INSERT OR IGNORE"):
+    """Insert a dict as a row, naming only the columns it actually carries.
+
+    The column names come from the dict's keys and the values go through
+    placeholders, so a collector that gains a field does not need a matching
+    edit here. The keys are ours, never a remote payload's, which is what makes
+    the f-string safe - the values, which are remote, are always parameters.
+    """
     cols = ",".join(row)
     c.execute(f"{verb} INTO {table} ({cols}) VALUES ({','.join('?' * len(row))})", list(row.values()))
 
 
 class Database:
+    """Every read and write the project makes, behind one object.
+
+    Nothing else in the codebase opens the database or writes SQL, so the schema
+    has exactly one place that knows it. Connections are per-call rather than
+    pooled: SQLite objects cannot cross threads, and main.py runs a thread per
+    collector plus one for analysis, so a shared handle would need a lock around
+    every statement for no gain. WAL mode is what makes that cheap - readers
+    never block the writer, which is why the dashboard can run as its own
+    process against the same file while collection continues.
+    """
+
     def __init__(self, path=None):
         self.path = Path(path or settings.DB_PATH)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,6 +91,18 @@ class Database:
 
     @contextmanager
     def conn(self):
+        """A connection for the duration of one block, committed on clean exit.
+
+        The 30-second timeout is for the moments when the writer holds the file
+        and a reader has to wait; without it SQLite gives up immediately and
+        raises "database is locked" on what is really just contention. Row
+        factory is sqlite3.Row so callers can read columns by name and a SELECT
+        can gain a column without breaking the code that consumes it.
+
+        No commit on an exception: the block either wrote everything it meant to
+        or nothing, which matters most for save_result, where a half-stored
+        batch would leave a reading in the record with its own metadata missing.
+        """
         c = sqlite3.connect(self.path, timeout=30)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
@@ -84,8 +114,28 @@ class Database:
 
     # ---- writes ----------------------------------------------------------
     def save_result(self, r):
-        """Persist a collectors.base.CollectResult. Idempotent: re-running a
-        collector or a backfill over the same period never duplicates rows."""
+        """Persist a collectors.base.CollectResult.
+
+        Idempotent: re-running a collector, or backfilling over a period already
+        collected, never duplicates a row. The six-column key below is what buys
+        that, and each part of it earns its place:
+
+          source, metric, location   which sensor, reading what, where
+          ts                         the instant the reading is ABOUT
+          kind                       measured / modelled / forecast
+          issued_at                  when a forecast was made
+
+        The last two are why it is six columns and not four. A forecast for
+        3 p.m. issued at nine in the morning and the same forecast reissued at
+        noon are different facts, and keeping both is what lets the project
+        score its own predictions afterwards. Collapsing them would silently
+        overwrite the early forecast with the late one and flatter every
+        accuracy number in the report.
+
+        A repeat of a row that IS the same fact updates value, quality and
+        retrieved_at, because a source correcting itself should win over the
+        copy we happened to fetch first.
+        """
         with self.conn() as c:
             c.executemany(
                 """INSERT INTO observations

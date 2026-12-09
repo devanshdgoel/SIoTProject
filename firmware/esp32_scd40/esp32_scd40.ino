@@ -159,6 +159,10 @@ static PmPhase   pmPhase = PM_ASLEEP;
 static uint16_t  pmBurst[PM_MAX_FRAMES][9];
 static int       pmFrames = 0;
 
+/* Send one 7-byte command frame to the PMS5003.
+   Layout is fixed by the datasheet: 0x42 0x4D start bytes, the command, two
+   data bytes, then a 16-bit checksum that is the plain sum of the first five.
+   Unlike the sensor's own output frames there is no reply to wait for. */
 static void pmsCommand(uint8_t cmd, uint8_t datah, uint8_t datal) {
   uint8_t f[7] = {0x42, 0x4D, cmd, datah, datal, 0, 0};
   uint16_t sum = 0;
@@ -166,6 +170,9 @@ static void pmsCommand(uint8_t cmd, uint8_t datah, uint8_t datal) {
   f[5] = sum >> 8; f[6] = sum & 0xFF;
   Serial2.write(f, 7);
 }
+/* 0xE4 is the sleep/wake command; the last data byte is the state. Sleeping
+   stops the fan, which is the whole point of duty-cycling it - the fan is the
+   part that wears out and the part that can be heard at night. */
 static void pmsSleep() { pmsCommand(0xE4, 0x00, 0x00); }
 static void pmsWake()  { pmsCommand(0xE4, 0x00, 0x01); }
 
@@ -192,6 +199,12 @@ static bool pmsFrame(uint16_t out[9]) {
   return false;
 }
 
+/* Median of one field across the burst of frames just collected.
+   Median rather than mean because the PMS5003's failure mode is the occasional
+   wild frame - a single particle through the laser at the wrong moment, or a
+   byte lost on the UART - and one of those moves a mean of sixteen noticeably
+   while moving a median not at all. Insertion sort on at most 16 items is both
+   the simplest thing that works and the fastest at this size. */
 static uint16_t medianOf(int field) {
   uint16_t v[PM_MAX_FRAMES];
   for (int i = 0; i < pmFrames; i++) v[i] = pmBurst[i][field];
@@ -203,6 +216,12 @@ static uint16_t medianOf(int field) {
   return pmFrames ? v[pmFrames / 2] : 0;
 }
 
+/* Bring the counter up in a known state.
+   The wake-then-sleep looks redundant but is not: a soft reset of the ESP32
+   leaves the PMS5003 powered and in whatever state it was in, and the sleep
+   command is ignored by a module that already believes it is asleep. Waking
+   first makes the sleep take effect, so the duty cycle always starts from the
+   same place however the board was restarted. */
 static void pmsBegin() {
   Serial2.begin(9600, SERIAL_8N1, PMS_RX_PIN, PMS_TX_PIN);
   delay(100);
@@ -267,11 +286,32 @@ static void pmsPoll() {
 #endif  // HAS_PMS
 
 // ---------------------------------------------------------------- SCD4x I2C
+//
+// The sensor protocol is implemented here rather than through a library, so the
+// sketch cannot be broken by a library update and every byte on the wire is
+// visible in this file. It is a small protocol:
+//
+//   - A command is a 16-bit word, sent high byte first.
+//   - Data travels in 16-bit words, and EVERY word is followed by its own CRC
+//     byte. So reading three words means reading nine bytes, not six.
+//   - Some commands need a settling delay before the answer can be read; the
+//     datasheet gives one per command and it is passed in as waitMs.
+//
+// Every read is checked and a bad CRC fails the whole read rather than being
+// retried or patched up: a corrupted word on an I2C bus shared with the display
+// is a wiring problem, and quietly accepting it would put invented air quality
+// into the database.
+
+/* CRC-8 as the datasheet specifies it: polynomial 0x31, initial value 0xFF, no
+   final XOR. Used both to check what the sensor sends and to sign what we send
+   it, since the sensor rejects an argument whose CRC does not match. */
 static uint8_t crc8(const uint8_t *d, int n) {
   uint8_t c = 0xFF;
   for (int i = 0; i < n; i++) { c ^= d[i]; for (int b = 0; b < 8; b++) c = (c & 0x80) ? (c << 1) ^ 0x31 : (c << 1); }
   return c;
 }
+/* Send a bare command word. Returns false if the sensor did not acknowledge,
+   which in practice means it is not on the bus at all. */
 static bool scdCmd(uint16_t cmd) {
   Wire.beginTransmission(SCD_ADDR); Wire.write(cmd >> 8); Wire.write(cmd & 0xFF);
   return Wire.endTransmission() == 0;
@@ -293,13 +333,34 @@ static bool scdRead(uint16_t cmd, uint16_t *out, int words, int waitMs) {
   }
   return true;
 }
+/* Configure the sensor and start it measuring.
+ *
+ * The self-calibration line is the one that matters scientifically. Left on,
+ * the SCD40 assumes it sees fresh outdoor air at some point in every week and
+ * silently re-zeroes its lowest recent reading to 400 ppm. In a bedroom that is
+ * occupied most nights and aired occasionally that assumption is false, so the
+ * sensor would drift its own baseline downwards to match a week that never
+ * happened - and every decay fitted afterwards would be measuring the
+ * correction rather than the room. It is turned OFF, and the baseline is
+ * instead estimated from the data by analysis/outdoor.py, where it can be
+ * checked.
+ *
+ * The temperature offset compensates for the board warming its own sensor; it
+ * is stored as a fraction of the 175 C full scale, hence the conversion.
+ */
 static bool scdInit() {
   scdCmd(0x3F86); delay(500);                                   // stop periodic measurement
   scdCmdArg(0x2416, 0); delay(1);                               // automatic self-calibration OFF (occupied room)
   scdCmdArg(0x241D, (uint16_t)(TEMP_OFFSET_C * 65535.0 / 175.0)); delay(1);
   return scdCmd(0x21B1);                                        // start periodic measurement (5 s)
 }
+/* Has a new sample landed? The low 11 bits are the ready flag; the upper bits
+   are reserved and must be masked off or every poll looks ready. */
 static bool scdDataReady() { uint16_t w; return scdRead(0xE4B8, &w, 1, 1) && (w & 0x07FF) != 0; }
+/* One reading. CO2 arrives in ppm directly; temperature and humidity are
+   fractions of full scale and are converted by the datasheet's formulas.
+   A CO2 of exactly zero means the sensor has not finished its first
+   measurement, not that the room has no air in it, so it is rejected. */
 static bool scdMeasure(float &co2, float &t, float &rh) {
   uint16_t w[3];
   if (!scdRead(0xEC05, w, 3, 1)) return false;

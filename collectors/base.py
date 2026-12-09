@@ -23,6 +23,20 @@ class NotConfigured(Exception):
 
 @dataclass
 class Observation:
+    """One number, with everything needed to know what it means later.
+
+    The three timestamps are deliberately separate and none of them substitutes
+    for another. `ts` is when the value APPLIES - the instant the air was that
+    stuffy, or the hour a forecast describes. `issued_at` is when a forecast was
+    made, which is what makes scoring it afterwards honest. `retrieved_at` is
+    when this process happened to fetch it, which matters only for debugging a
+    source that serves stale data.
+
+    `kind` keeps measured air apart from modelled and forecast air for good.
+    Nothing downstream has to guess whether a 2 p.m. value was observed at 2
+    p.m. or predicted at breakfast, and no analysis can accidentally fit a model
+    to its own output.
+    """
     source: str
     metric: str
     location: str
@@ -37,6 +51,18 @@ class Observation:
 
 @dataclass
 class CollectResult:
+    """Everything one collection produced, handed to storage in one piece.
+
+    Most sources only fill `observations`. The other lists exist because a few
+    return things that are not single numbers - a ring sleep session has a
+    start, an end and a dozen fields that belong together, and the node's
+    overflow counters are about the SENSOR rather than the air. Returning them
+    alongside, rather than flattening them into observations, keeps each one
+    stored as the shape it actually is.
+
+    `raw` is the untouched payload, kept so a parsing decision made months ago
+    can be re-checked against what the API really sent.
+    """
     source: str
     observations: list = field(default_factory=list)
     sleep_sessions: list = field(default_factory=list)
@@ -50,7 +76,16 @@ class CollectResult:
 
 
 def get_json(url, params=None, headers=None, retries=3, timeout=30):
-    """GET with exponential backoff on network errors / 5xx / 429. Other 4xx raise immediately."""
+    """GET with exponential backoff, retrying only what retrying can fix.
+
+    A 429 or a 5xx means the server is busy or broken, and waiting helps. A 404
+    or a 401 means the request itself is wrong, and repeating it three times
+    just annoys the API and delays the real error by seven seconds - so those
+    raise at once. Network errors and timeouts are retried on the assumption
+    that home WiFi is the least reliable part of this system, which it is.
+
+    Backoff is 1 s, 2 s, 4 s.
+    """
     last = None
     for attempt in range(retries):
         try:
@@ -81,7 +116,19 @@ def iso_to_unix(s):
 
 
 def run_collector(name, fn, db):
-    """Run one collection, persist it, and log latency/outcome. Never raises."""
+    """Run one collection, persist it, and log what happened. Never raises.
+
+    This is the only place a collector's exceptions are caught, and it has to
+    swallow all of them: main.py runs each collector on its own thread in an
+    unsupervised loop, so an exception escaping here would silently kill that
+    source for the rest of the run and nobody would notice until the data was
+    missing a week later.
+
+    The three outcomes are different things, not shades of failure. "skipped"
+    is a source that was never configured - no token, no hardware - and is not
+    a fault. "error" is a source that should have worked and did not. "empty"
+    is the subtle one, below.
+    """
     t0 = time.time()
     ms = lambda: (time.time() - t0) * 1000  # noqa: E731
     try:
