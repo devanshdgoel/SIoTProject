@@ -102,10 +102,18 @@ def advice(s):
 
     So each branch now names its own number in words, and the two never appear
     together. "open wide" is the short full purge; "open a window" is the long one.
+
+    The price has to be the price of the window THIS line is asking for. It used to
+    be the cost of a ten-minute purge whatever duration was advised, so "open a
+    window for 16min, costs 0.5C" quoted the bill for ten - understating it by more
+    the longer the advice ran. Each branch now takes the cost for its own duration.
     """
     clear = s.get("clear_minutes")
-    cost = s.get("purge_cost")
-    price = f", costs {cost:.1f}C" if cost else ""
+    purge_cost = s.get("purge_cost")          # the ten-minute purge
+    open_cost = s.get("open_cost")            # holding it open until the room clears
+
+    def price(cost):
+        return f", costs {cost:.1f}C" if cost else ""
 
     # Outdoor air is worse than the indoor problem: let some in, but not for long.
     if s.get("pm25") is not None and s["pm25"] > PM25_PURGE:
@@ -113,13 +121,14 @@ def advice(s):
 
     # Cold enough that a long open window is not a real suggestion.
     if s.get("t_out") is not None and s["t_out"] < COLD_C:
-        return _fit(f"cold out - open wide {PURGE_MIN}min{price}")
+        return _fit(f"cold out - open wide {PURGE_MIN}min{price(purge_cost)}")
 
     if clear is None:
-        return _fit(f"open a window{price}")
+        return _fit(f"open a window{price(purge_cost)}")
     # clear_minutes is how long an open window needs to reach 800 ppm, so "for
-    # 12min" is the literal instruction rather than a second, unrelated duration.
-    return _fit(f"open a window for {clear:.0f}min{price}")
+    # 12min" is the literal instruction rather than a second, unrelated duration -
+    # and the cost quoted beside it is the cost of holding it open that long.
+    return _fit(f"open a window for {clear:.0f}min{price(open_cost)}")
 
 
 def decide(s):
@@ -166,14 +175,19 @@ def room_state(db, location, model, now, strict):
     t_out = features.at(features.series(db, "outdoor_temp_c", "home", start, now), now)
     pm25 = features.at(features.series(db, "pm2_5", "home", start, now), now)
     occupied = trend > 20.0                       # CO2 climbing means someone is in it
+    clear_minutes = model.time_to(THRESH["fresh"], latest, False, ventilated=True)
 
     state.update({
         "stale": False, "co2": latest, "trend_ppm_h": round(trend, 1), "occupied": occupied,
         "t_in": t_in, "rh": rh, "t_out": t_out, "pm25": pm25,
         "minutes_to_warn": model.time_to(THRESH["warn"] * strict, latest, occupied),
         "minutes_to_high": model.time_to(THRESH["high"] * strict, latest, occupied),
-        "clear_minutes": model.time_to(THRESH["fresh"], latest, False, ventilated=True),
+        "clear_minutes": clear_minutes,
+        # Two prices, because the advice has two durations to offer and quoting one
+        # against the other is how the screen came to understate the cost.
         "purge_cost": model.purge_cost_c(t_in, t_out, PURGE_MIN),
+        "open_cost": (None if clear_minutes is None
+                      else model.purge_cost_c(t_in, t_out, clear_minutes)),
     })
     return state
 

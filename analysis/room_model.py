@@ -1428,11 +1428,37 @@ class RoomModel:
             return None                      # the threshold lies beyond the steady state
         return float(-np.log(ratio) / lam * 60.0)
 
-    def purge_cost_c(self, t_in, t_out, minutes):
-        """Degrees lost by holding a window open, from the room's thermal time constant."""
+    def purge_cost_c(self, t_in, t_out, minutes, wind=None):
+        """Degrees lost by holding a window open for `minutes`, over and above
+        leaving it shut.
+
+        The absolute drop is not the number a decision needs. A sealed unheated room
+        also drifts toward outdoor temperature, so charging the window with the whole
+        fall double-counts what would have happened anyway, and this model carries no
+        heating term to put back. The planner has always subtracted the sealed-rate
+        loss; the pet did not, so the two quoted different prices for the same
+        window - the screen's being the larger. One implementation now, called by
+        both.
+
+        Air exchange is what carries the heat out, so the thermal time constant
+        shortens in proportion to the air-change rate.
+        """
         if t_in is None or t_out is None or t_in <= t_out:
             return 0.0
-        return float((t_in - t_out) * (1.0 - np.exp(-minutes / 60.0 / self.value["tau_t_h"])))
+        return self.marginal_cooling_c(t_in, t_out, minutes, self.lam(True, wind))
+
+    def marginal_cooling_c(self, t_in, t_out, minutes, lam):
+        """Degrees lost by ventilating at `lam` rather than at the sealed rate."""
+        if t_in is None or t_out is None or t_in <= t_out:
+            return 0.0
+        sealed = self.value["lambda_sealed"]
+        tau = self.value["tau_t_h"]
+
+        def loss(rate):
+            return (t_in - t_out) * (1.0 - np.exp(
+                -(minutes / 60.0) / (tau * sealed / max(rate, 1e-6))))
+
+        return float(max(0.0, loss(lam) - loss(sealed)))
 
     def describe(self):
         return json.dumps({k: {"value": round(v, 3), "basis": self.basis[k], "n": self.n[k]}

@@ -84,14 +84,11 @@ def _extra_cooling(model, t_in, t_out, minutes, lam):
     sealed rate is subtracted and a shut window correctly costs nothing.
 
     Air exchange is what carries the heat out, so the thermal time constant shortens
-    in proportion to the air-change rate."""
-    if t_in is None or t_out is None or t_in <= t_out:
-        return 0.0
-    sealed = model.value["lambda_sealed"]
-    tau = model.value["tau_t_h"]
-    loss = lambda rate: (t_in - t_out) * (1.0 - math.exp(
-        -(minutes / 60.0) / (tau * sealed / max(rate, 1e-6))))   # noqa: E731
-    return round(max(0.0, loss(lam) - loss(sealed)), 1)
+    in proportion to the air-change rate.
+
+    The arithmetic lives on RoomModel, because the pet quotes this same price on its
+    screen and the two must not drift apart."""
+    return round(model.marginal_cooling_c(t_in, t_out, minutes, lam), 1)
 
 
 def plan_night(db, location="bedroom", now=None, hours=8.0):

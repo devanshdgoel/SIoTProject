@@ -318,6 +318,51 @@ def test_a_shut_window_is_charged_no_heat(db):
     assert ventilation._extra_cooling(model, 15.0, 18.0, 480, 3.0) == 0.0   # warmer outside
 
 
+# --- the pet and the planner must quote the same price ------------------------
+# The screen used to carry its own, simpler thermal sum: it never scaled the time
+# constant by the air-change rate and never subtracted what a shut room loses
+# anyway. So the pet advertised a window at a third of what the planner charged for
+# the same window, and the one the occupant acted on was the cheap one.
+def test_the_pet_quotes_the_planners_price(db):
+    from analysis import ventilation
+
+    db.set_param("x", "lambda_sealed", 0.3, None, 9, "1/h")
+    db.set_param("x", "lambda_open", 3.0, None, 4, "1/h")
+    db.set_param("x", "tau_t_h", 6.0, None, 4, "h")
+    model = RoomModel(db, "x")
+    for minutes in (10, 16, 25, 60):
+        planner = ventilation._extra_cooling(model, 21.0, 9.0, minutes, model.lam(True))
+        assert round(model.purge_cost_c(21.0, 9.0, minutes), 1) == planner, minutes
+
+
+def test_a_shut_window_costs_the_pet_nothing_either(db):
+    db.set_param("x", "lambda_sealed", 0.3, None, 9, "1/h")
+    db.set_param("x", "lambda_open", 0.3, None, 4, "1/h")   # no better than sealed
+    db.set_param("x", "tau_t_h", 6.0, None, 4, "h")
+    model = RoomModel(db, "x")
+    assert model.purge_cost_c(21.0, 9.0, 60) == 0.0
+    assert model.purge_cost_c(15.0, 18.0, 60) == 0.0        # warmer outside
+
+
+# --- the price must belong to the duration being advised ----------------------
+# "open a window for 16min, costs 0.5C" quoted the bill for a TEN minute purge,
+# because one cost was computed once and pasted onto every branch.
+def test_the_advice_prices_the_window_it_asks_for():
+    state = {"clear_minutes": 40.0, "purge_cost": 0.5, "open_cost": 2.1,
+             "t_out": 12.0, "pm25": 3.0}
+    msg = analysis_human.advice(state)
+    assert "40min" in msg
+    assert "2.1C" in msg and "0.5C" not in msg
+
+
+def test_a_short_purge_is_still_priced_as_a_short_purge():
+    state = {"clear_minutes": 40.0, "purge_cost": 0.5, "open_cost": 2.1,
+             "t_out": 2.0, "pm25": 3.0}                      # cold: the 10 min branch
+    msg = analysis_human.advice(state)
+    assert f"{analysis_human.PURGE_MIN}min" in msg
+    assert "0.5C" in msg and "2.1C" not in msg
+
+
 # ---------------------------------------------------------------- event rules
 def _series(now, values, step=300):
     return [(now - (len(values) - 1 - i) * step, v) for i, v in enumerate(values)]
