@@ -1,0 +1,9 @@
+room,horizon_min,basis,n,mae_ppm,persistence_mae_ppm,bias_ppm,skill
+bedroom,30,default,431,253.3,122.8,200.4,-1.063
+bedroom,30,learned,1301,179.3,208.8,-49.5,0.141
+bedroom,120,default,413,715.2,470.3,614.9,-0.521
+bedroom,120,learned,1241,446.8,630.7,-95.2,0.292
+desk,30,default,2299,90.7,65.5,42.8,-0.385
+desk,30,learned,12,64.0,27.1,64.0,-1.362
+desk,120,default,2191,184.8,158.0,98.1,-0.17
+desk,120,learned,6,215.8,102.1,215.8,-1.114

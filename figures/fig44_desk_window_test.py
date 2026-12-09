@@ -15,11 +15,15 @@ SELECTION RULE. The one live ventilation test in the record: the desk advice of
 detected within half an hour of a "open a window" message. Read from the
 display log and the episode table, both quoted in the printout.
 
-Panels
-  (a) desk CO2 either side of the advice, with the 800 ppm target, the predicted
-      and actual crossing times, the detected window-open period, and the
-      model's forecast had the window stayed shut.
-  (b) desk temperature over the same span: predicted cost against measured.
+ONE PANEL. Desk CO2 either side of the advice, with the 800 ppm target, the
+predicted and actual crossing times, the detected window-open period, and the
+model's forecast had the window stayed shut.
+
+The temperature panel was dropped. Its subject - a 0.3 C promise against 0.57 C
+measured - turned out to be a fault in the quoting code rather than a property
+of the room, so a panel inviting the reader to compare the two curves would have
+been framing a software bug as a measurement. The cost is still reported, in the
+caption and in the CSV, where it belongs: as a number with an explanation.
 
 Run:  python figures/fig44_desk_window_test.py
 """
@@ -110,14 +114,10 @@ def main():
     w0 = (pd.Timestamp(WINDOW[0], unit="s", tz="UTC") - t0).total_seconds() / 60.0
     w1 = (pd.Timestamp(WINDOW[1], unit="s", tz="UTC") - t0).total_seconds() / 60.0
 
-    fig, (ax_a, ax_b) = plt.subplots(
-        2, 1, figsize=(S.FULL_W, 3.5), sharex=True,
-        gridspec_kw={"height_ratios": [1.6, 1.0], "hspace": 0.18})
+    fig, ax_a = plt.subplots(1, 1, figsize=(S.FULL_W, 2.6))
 
-    # ---------------------------------------------------------------- (a)
-    for ax in (ax_a, ax_b):
-        ax.axvspan(w0, w1, color=S.VENTILATED, alpha=0.15, lw=0, zorder=1)
-        ax.axvline(0, color=S.ERROR, lw=0.7, zorder=3)
+    ax_a.axvspan(w0, w1, color=S.VENTILATED, alpha=0.15, lw=0, zorder=1)
+    ax_a.axvline(0, color=S.ERROR, lw=0.7, zorder=3)
     ax_a.plot(mins, co2.to_numpy(dtype=float), color=S.MEASURED, lw=1.0, zorder=5)
     ax_a.plot(cf_min, cf, color=S.BASELINE, lw=1.1, ls="--", zorder=4)
     ax_a.axhline(TARGET_PPM, color=S.THRESHOLD, lw=0.6, ls=":", zorder=2)
@@ -136,36 +136,20 @@ def main():
                       textcoords="offset points", fontsize=6.5, color=colour,
                       ha=ha, va="bottom")
     ax_a.set_ylabel("CO2 (ppm)")
+    ax_a.set_xlabel("Minutes since the advice appeared")
+    ax_a.set_xlim(-BEFORE_MIN, AFTER_MIN)
+    # Headroom for the counterfactual's label, which otherwise sits on the spine.
+    ax_a.set_ylim(top=ax_a.get_ylim()[1] + 70)
     S.tidy(ax_a)
-    S.panel(ax_a, "a", dx=-0.065)
     S.n_label(ax_a, "advice at 0 min: \"open a window 11min -0.3C\"", "upper left")
-
-    # ---------------------------------------------------------------- (b)
-    ax_b.plot(tmins, tmp.to_numpy(dtype=float), color=S.MEASURED, lw=1.0, zorder=5)
-    ax_b.axhline(t_at, color=S.BASELINE, lw=0.6, ls=":", zorder=2)
-    ax_b.axhline(t_at - PROMISED_DEG, color=S.MODEL, lw=0.8, ls="--", zorder=3)
-    ax_b.annotate("promised cost, -%.1f C" % PROMISED_DEG,
-                  xy=(-BEFORE_MIN + 2, t_at - PROMISED_DEG), fontsize=6.5,
-                  color=S.MODEL, va="bottom", ha="left")
-    ax_b.plot([cross_min], [t_cross], marker="o", ms=3.4, mfc="white",
-              mec=S.MEASURED, mew=0.8, zorder=6)
-    ax_b.annotate("-%.2f C by the crossing,\n-%.2f C at the coldest"
-                  % (t_at - t_cross, t_at - nadir_t), xy=(cross_min, t_cross),
-                  xytext=(cross_min + 6, t_at - 0.12), fontsize=6.5,
-                  color=S.MEASURED, va="top", ha="left",
-                  arrowprops=dict(arrowstyle="-", lw=0.5, color=S.MEASURED,
-                                  shrinkA=0, shrinkB=2))
-    ax_b.set_ylabel("Temperature (C)")
-    ax_b.set_xlabel("Minutes since the advice appeared")
-    ax_b.set_xlim(-BEFORE_MIN, AFTER_MIN)
-    S.tidy(ax_b)
-    S.panel(ax_b, "b", dx=-0.065)
 
     rows = [["measured_co2_ppm", round(float(m), 1), round(float(v), 1)]
             for m, v in zip(mins, co2.to_numpy(dtype=float))]
     rows += [["model_without_window_ppm", round(float(m), 1), round(float(v), 1)]
              for m, v in zip(cf_min, cf)]
-    rows += [["measured_temp_c", round(float(m), 1), round(float(v), 2)]
+    # Not drawn any more, but kept here because the caption quotes the cost and
+    # the brief asks that every number in the report be traceable to a row.
+    rows += [["measured_temp_c_not_drawn", round(float(m), 1), round(float(v), 2)]
              for m, v in zip(tmins, tmp.to_numpy(dtype=float))]
     S.save(fig, "fig44_desk_window_test", rows,
            ["series", "minutes_since_advice", "value"])
@@ -174,14 +158,20 @@ def main():
           "21:38 UTC. At %.0f ppm and rising %.0f ppm/h the pet promised the room "
           "would reach %.0f ppm in %.0f minutes at a cost of %.1f C. A window was "
           "opened; the detector found it independently (shaded). The room crossed "
-          "%.0f ppm after %.1f minutes, %.0f%% slower than promised, for %.2f C "
-          "rather than %.1f, and stayed below it for %.0f minutes. The dashed line "
-          "is the same model run on with the window shut, which is what the advice "
-          "was measured against: %.0f ppm by the crossing. Both numbers the pet "
-          "offered were the right size; neither was exact."
+          "%.0f ppm after %.1f minutes - %.0f%% slower than promised - and stayed "
+          "below it for %.0f minutes. The dashed line is the same model run on "
+          "with the window shut, which is what the advice was measured against: "
+          "%.0f ppm at the moment the room itself reached %.0f. The timing was the "
+          "right size and late; the cost was not. The room gave up %.2f C by the "
+          "crossing and %.2f C at its coldest, against %.1f C promised, and that "
+          "gap is explained in section %s rather than excused: the quoted cost "
+          "came from a formula that neither scaled the thermal time constant by "
+          "the air-change rate nor priced the duration it was advising. Both "
+          "faults understated the price and both have since been corrected."
           % (c_at, slope, TARGET_PPM, PROMISED_MIN, PROMISED_DEG, TARGET_PPM,
-             cross_min, 100 * (cross_min / PROMISED_MIN - 1), t_at - t_cross,
-             PROMISED_DEG, under_min, cf_at_cross))
+             cross_min, 100 * (cross_min / PROMISED_MIN - 1), under_min,
+             cf_at_cross, TARGET_PPM,
+             t_at - t_cross, t_at - nadir_t, PROMISED_DEG, "4.4"))
 
 
 if __name__ == "__main__":
