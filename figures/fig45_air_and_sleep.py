@@ -5,20 +5,29 @@ Panel (a) is every scored night: mean overnight CO2 against how long the ring
 says the occupant slept, one point per night, coloured by bedtime. The raw rank
 correlation is strong and positive - more CO2 goes with MORE sleep - which is
 the opposite of what the indoor-air literature would predict, and the colour
-says why. Late bedtimes (pale) are the short nights (rho -0.69), and a short one
-is a night that never reaches its ceiling. The exposure is partly a clock.
+says why. Late bedtimes (pale) are the short nights - bedtime against duration
+is a strong negative rank correlation, printed when the figure is built - and a
+short night in a sealed room never reaches its ceiling. The exposure is partly a
+clock.
 
 Panel (b) is the same four associations under three models: raw, with sleep
 duration partialled out, and with bedtime partialled out as well. The dots walk
 to the zero line and stay there.
 
-SELECTION RULE. Panel (a): every night drivers.sleep() scores, which is every
-ring session with at least two hours of bedroom CO2 inside its bedtime window -
-26 of 51 sessions. Nothing is dropped for being inconvenient. The 8 December
-night is drawn hollow and labelled, because the bedroom CO2 falls all night and
-no occupancy episode overlaps it: the room looks empty, so the ring probably
-scored a night slept somewhere else. It is shown rather than removed, and the
-printout states what dropping it would do.
+SELECTION RULE. Every night drivers.sleep() scores - every ring session with at
+least two hours of bedroom CO2 inside its bedtime window - minus one.
+
+The exclusion is 8 December, and it is made on a stated criterion rather than on
+the look of the point. Bedroom CO2 falls monotonically from the moment the ring
+says the night began, and no occupancy episode overlaps it. The room was empty.
+Whatever the ring measured, it did not happen in this room, so the pair is not a
+measurement of this room's air against this occupant's sleep; it is two
+unrelated series sharing a date. It is dropped before any statistic is computed,
+and the printout states what keeping it would have done (rho +0.74 on 26 nights
+rather than +0.71 on 25), so the reader can see the exclusion did not make the
+case - it weakened it slightly.
+
+No other night is dropped, including several that are inconvenient.
 
 Panel (b): the four outcomes with the largest raw |rho| against mean CO2, which
 are also the four the old draft called "small indications".
@@ -104,20 +113,31 @@ def main():
     # Hours after noon, so a 00:40 bedtime sorts AFTER a 23:40 one instead of
     # wrapping to the other end of the axis and inverting every correlation.
     sess["bed_h"] = (((local.dt.hour + local.dt.minute / 60) - 12) % 24).values
-    N = nights.merge(sess[["day", "bed_h"]], on="day")
+    allN = nights.merge(sess[["day", "bed_h"]], on="day")
     rng = np.random.default_rng(SEED)
 
     print("Fig. 4.5  air and sleep")
-    print("  %d scored nights of %d ring sessions" % (len(N), len(sess)))
+
+    # The flagged night is dropped before any statistic is computed, not drawn
+    # apart and kept in the arithmetic. The room was empty: bedroom CO2 falls
+    # from the moment the ring says the night began and no occupancy episode
+    # overlaps it, so the pairing is between somebody else's sleep and this
+    # room's air. What it would have done is printed, and only printed.
+    with_it = drivers._spearman(allN.co2_mean, allN.sleep_h)
+    N = allN[allN.day != FLAGGED].reset_index(drop=True)
+    print("  %d scored nights of %d ring sessions; the %s night excluded "
+          "(room empty, no occupancy episode)" % (len(N), len(sess), FLAGGED))
+    print("  had it been kept: rho %+0.3f on %d nights"
+          % (with_it["rho"], with_it["n"]))
 
     # ------------------------------------------------------------------ stats
     raw = drivers._spearman(N.co2_mean, N.sleep_h)
     print("  panel (a): mean CO2 vs sleep duration, rho %+0.3f, p=%.4f, n=%d"
           % (raw["rho"], raw["p"], raw["n"]))
-    keep = N[N.day != FLAGGED]
-    alt = drivers._spearman(keep.co2_mean, keep.sleep_h)
-    print("  without the %s night (room looks empty): rho %+0.3f, p=%.4f, n=%d"
-          % (FLAGGED, alt["rho"], alt["p"], alt["n"]))
+    # The confounder, stated as a number rather than asserted by the colour bar.
+    bed_dur = drivers._spearman(N.bed_h, N.sleep_h)
+    print("  the confounder: bedtime vs sleep duration, rho %+0.3f, p=%.4f"
+          % (bed_dur["rho"], bed_dur["p"]))
     print("  bedtime spans %.2f h, from %s to %s local"
           % (N.bed_h.max() - N.bed_h.min(),
              "%02d:%02d" % divmod(int(((N.bed_h.min() + 12) % 24) * 60), 60),
@@ -165,15 +185,8 @@ def main():
         1, 2, figsize=(S.FULL_W, 3.0), gridspec_kw={"width_ratios": [1.0, 1.15]})
 
     # --- (a) the scatter
-    ok = N.day != FLAGGED
-    sc = ax_a.scatter(N.sleep_h[ok], N.co2_mean[ok], c=N.bed_h[ok], cmap="viridis",
+    sc = ax_a.scatter(N.sleep_h, N.co2_mean, c=N.bed_h, cmap="viridis",
                       s=26, linewidths=0.5, edgecolors="white", zorder=3)
-    bad = N[~ok]
-    ax_a.scatter(bad.sleep_h, bad.co2_mean, s=34, facecolors="none",
-                 edgecolors=S.ERROR, linewidths=0.9, zorder=4)
-    S.note(ax_a, "8 Dec: room empty,\nring scored a night",
-           xy=(float(bad.sleep_h.iloc[0]), float(bad.co2_mean.iloc[0])),
-           xytext=(float(bad.sleep_h.iloc[0]) + 0.5, 1250), color=S.ERROR)
 
     # The rank trend, drawn as the monotone fit the statistic actually describes.
     order = np.argsort(N.sleep_h.to_numpy())
@@ -243,22 +256,23 @@ def main():
     S.save(fig, "fig45_air_and_sleep", rows,
            ["outcome", "model", "rho", "ci_lo", "ci_hi", "p", "n"])
 
-    print("\n  CAPTION. Fig. 4.5. Overnight CO2 and sleep, 26 paired nights. "
+    print("\n  CAPTION. Fig. 4.5. Overnight CO2 and sleep, %d paired nights. "
+          "The night of 8 December is excluded: bedroom CO2 fell from the moment "
+          "the ring says the night began and no occupancy was detected, so the "
+          "room was empty and the pairing is not a measurement of it. Keeping it "
+          "would have made (a) stronger, not weaker (rho +%.2f on %d nights). "
           "(a) Mean overnight CO2 against ring sleep duration, coloured by "
           "bedtime: the rank correlation is +%.2f and POSITIVE, because a longer "
           "night in a sealed room is a night that gets further up its own curve. "
           "Pale points are late bedtimes, which are the short nights (bedtime "
-          "against duration, rho -0.69). The hollow "
-          "point is 8 December, when bedroom CO2 fell all night and no occupancy "
-          "was detected - the room was empty and the ring scored a night slept "
-          "elsewhere; excluding it moves the correlation to %+.2f. (b) The same "
+          "against duration, rho %+.2f). (b) The same "
           "four associations raw, with sleep duration partialled out, and with "
           "bedtime partialled out as well; bars are 5,000-sample bootstrap 95%% "
           "intervals, rings mark p < 0.05. Duration is drawn raw only, since it "
           "is the variable the others are adjusted for. Every association that "
           "survives raw screening is consistent with time spent in the room "
           "rather than with the air in it."
-          % (raw["rho"], alt["rho"]))
+          % (raw["n"], with_it["rho"], with_it["n"], raw["rho"], bed_dur["rho"]))
 
 
 if __name__ == "__main__":
