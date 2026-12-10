@@ -371,14 +371,13 @@ def rooms_state(db):
     from analysis.room_model import RoomModel, rooms
 
     now = int(time.time())
-    quiet = ah.quiet_now(now)
     strict, z = ah.strictness(db, now)
-    out = {"now": now, "quiet": quiet, "strictness": strict, "recovery_z": z,
+    out = {"now": now, "strictness": strict, "recovery_z": z,
            "thresholds": ah.THRESH, "rooms": []}
     for name in rooms(db):
         model = RoomModel(db, name)
         st = ah.room_state(db, name, model, now, strict)
-        expr, msg, sev = ah.decide(dict(st, quiet=quiet))
+        expr, msg, sev = ah.decide(st)
         traj = [] if st.get("stale") else model.forward(
             st["co2"], 180, st.get("occupied", False))
         out["rooms"].append({**st, "expression": expr, "message": msg, "severity": sev,

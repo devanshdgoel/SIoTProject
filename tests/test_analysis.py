@@ -157,7 +157,6 @@ def test_the_ring_is_not_interpolated_across_a_long_gap(db):
 # ---------------------------------------------------------------- decisions
 @pytest.mark.parametrize("state,expected", [
     ({"room": "desk", "stale": True}, "sad"),
-    ({"room": "bedroom", "quiet": True, "co2": 1800.0}, "sleepy"),
     ({"room": "desk", "co2": 1600.0}, "alert"),
     ({"room": "desk", "co2": 1100.0}, "concerned"),
     ({"room": "desk", "co2": 900.0, "minutes_to_warn": 15.0}, "concerned"),
@@ -170,10 +169,40 @@ def test_decide_covers_each_case(state, expected):
     assert 0 < len(message) <= 40            # it has to fit the OLED
 
 
-def test_quiet_hours_never_nag_even_when_the_air_is_bad():
-    _expr, msg, severity = analysis_human.decide(
-        {"room": "bedroom", "quiet": True, "co2": 1900.0})
-    assert severity == "info" and "window" not in msg
+def test_bad_air_is_reported_whatever_the_hour():
+    """There used to be a curfew. Between 23:00 and 07:00 the pet showed a sleeping
+    face and said "quiet hours" no matter what the air was doing, which silenced it
+    for the eight hours a bedroom is actually occupied - the only hours its readings
+    were about anybody. The decision no longer knows what time it is."""
+    expression, msg, severity = analysis_human.decide({"room": "bedroom", "co2": 1900.0})
+    assert expression == "alert" and severity == "high"
+    assert "quiet" not in msg
+
+    # The state no longer carries an hour, but an old caller's leftover key must not
+    # be able to bring the curfew back by accident.
+    assert analysis_human.decide({"room": "bedroom", "co2": 1900.0, "quiet": True}) ==            analysis_human.decide({"room": "bedroom", "co2": 1900.0})
+
+
+def test_the_pet_speaks_about_the_room_someone_is_in():
+    """Which room the pet talks about is decided by the rooms, not by the clock: an
+    occupied room outranks an empty one, and between two of a kind the worse air
+    wins. CO2 climbing is what 'occupied' means here."""
+    empty_bad = {"room": "bedroom", "co2": 1500.0, "occupied": False}
+    busy_ok = {"room": "desk", "co2": 700.0, "occupied": True}
+    states = {"bedroom": empty_bad, "desk": busy_ok}
+    assert analysis_human.active_room(states, ["bedroom", "desk"]) == "desk"
+
+    # Neither occupied: the worse air is the one worth a sentence.
+    states = {"bedroom": empty_bad, "desk": dict(busy_ok, occupied=False)}
+    assert analysis_human.active_room(states, ["bedroom", "desk"]) == "bedroom"
+
+    # A silent sensor is skipped, unless every sensor is silent.
+    states = {"bedroom": {"room": "bedroom", "stale": True}, "desk": busy_ok}
+    assert analysis_human.active_room(states, ["bedroom", "desk"]) == "desk"
+    states = {"bedroom": {"room": "bedroom", "stale": True},
+              "desk": {"room": "desk", "stale": True}}
+    assert analysis_human.active_room(states, ["bedroom", "desk"]) in ("bedroom", "desk")
+    assert analysis_human.active_room({}, []) is None
 
 
 def test_poor_recovery_makes_the_pet_stricter(db):
@@ -197,7 +226,7 @@ def test_full_pass_writes_a_face_a_forecast_and_an_event(db):
 
     assert "bedroom" in out["fits"] and out["fits"]["bedroom"]["decays"] >= 6
     assert out["decision"]["room"] == "bedroom"
-    assert out["decision"]["expression"] in ("happy", "neutral", "concerned", "alert", "sleepy")
+    assert out["decision"]["expression"] in ("happy", "neutral", "concerned", "alert")
 
     assert db.latest_display() is not None
     with db.conn() as c:

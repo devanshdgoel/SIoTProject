@@ -504,7 +504,6 @@ async function load(){
   D.devices = state.devices || [];
   D.forecast_error = state.forecast_error || [];
   D.rooms_live = rooms ? rooms.rooms : null;
-  D.quiet = rooms ? rooms.quiet : null;
   D.display = state.display || [];
   D.expressions = state.expressions || [];
   D.label_kinds = state.label_kinds || [];
@@ -1075,7 +1074,7 @@ function renderSystem(){
    rather than photographing the screen means this page cannot show an expression
    the node could not. */
 const FACE_INK = {happy:'#46c08a', neutral:'#9aa9b8', concerned:'#e5a93f',
-                  alert:'#e5604f', sleepy:'#b584e4', sad:'#5a9ced'};
+                  alert:'#e5604f', sad:'#5a9ced'};
 
 function drawFace(expr){
   const ink = FACE_INK[expr] || FACE_INK.neutral;
@@ -1086,10 +1085,7 @@ function drawFace(expr){
   brows.setAttribute('stroke', ink);
   brows.innerHTML = '';
   const ex = 16, ey = 12;
-  if(expr === 'sleepy')
-    eyes.innerHTML = [-1,1].map(s=>`<path d="M${60+s*ex-7},${60-ey} q7,6 14,0" fill="none"
-      stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`).join('');
-  else if(expr === 'alert')
+  if(expr === 'alert')
     eyes.innerHTML = [-1,1].map(s=>`<circle cx="${60+s*ex}" cy="${60-ey}" r="6.5" fill="none"
       stroke="${ink}" stroke-width="3"/>`).join('');
   else
@@ -1126,7 +1122,6 @@ function renderPet(){
     `showing “${expr}”`,
     shown && shown.mode === 'test' ? 'pushed by hand' : null,
     shown ? `since ${dayt(shown.ts)}` : null,
-    D.quiet ? 'quiet hours, it will report in the morning' : null,
   ].filter(Boolean).join(' · ');
   el('petBasis').textContent = !model ? ''
     : model.learned ? 'speaking from this room’s own measured numbers'
@@ -1172,7 +1167,6 @@ async function refreshPet(){
   D.display = state.display || [];
   D.expressions = state.expressions || D.expressions;
   D.rooms_live = rooms ? rooms.rooms : D.rooms_live;
-  D.quiet = rooms ? rooms.quiet : D.quiet;
   renderPet();
 }
 

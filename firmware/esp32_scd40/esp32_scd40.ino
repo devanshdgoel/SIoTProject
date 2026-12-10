@@ -424,10 +424,7 @@ static void drawFace(int cx, int cy, int r, const char *expr) {
   u8g2.drawCircle(cx, cy, r);
   const int ex = r / 2, ey = r / 3, my = cy + r / 3;
 
-  if (IS("sleepy")) {                                  // closed eyes: short lines
-    u8g2.drawHLine(cx - ex - 2, cy - ey, 5);
-    u8g2.drawHLine(cx + ex - 2, cy - ey, 5);
-  } else if (IS("alert")) {                            // wide open eyes
+  if (IS("alert")) {                                   // wide open eyes
     u8g2.drawCircle(cx - ex, cy - ey, 3);
     u8g2.drawCircle(cx + ex, cy - ey, 3);
   } else {
@@ -441,7 +438,7 @@ static void drawFace(int cx, int cy, int r, const char *expr) {
     u8g2.drawCircle(cx, my + r / 4, r / 2, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT);
   } else if (IS("alert")) {                            // open mouth
     u8g2.drawDisc(cx, my, 3);
-  } else {                                             // neutral / concerned / sleepy
+  } else {                                             // neutral / concerned
     u8g2.drawHLine(cx - r / 2, my, r);
   }
 
@@ -456,7 +453,9 @@ static void drawFace(int cx, int cy, int r, const char *expr) {
 static const char *currentExpr() {
   if (dispExpr[0]) return dispExpr;
 #if LOCAL_FACE_FALLBACK
-  if (!haveReading) return "sleepy";
+  // Nothing measured yet. "neutral" rather than a face of its own: the node has no
+  // opinion about air it has not sampled, and the info screen already says so.
+  if (!haveReading) return "neutral";
   if (lastCo2 < 800)  return "happy";
   if (lastCo2 < 1000) return "neutral";
   if (lastCo2 < 1500) return "concerned";

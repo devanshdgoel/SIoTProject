@@ -54,7 +54,7 @@ SCD40_LOCATION = "desk"       # default room for a node that does not say which 
 # --- Pet display -----------------------------------------------------------
 # The faces the pet can show. One list for the whole system: the host picks a face,
 # the dashboard draws it, and the node's OLED renders it (firmware/esp32_scd40).
-EXPRESSIONS = ["neutral", "happy", "concerned", "alert", "sleepy", "sad"]
+EXPRESSIONS = ["neutral", "happy", "concerned", "alert", "sad"]
 
 # --- AURN (DEFRA reference analysers; no API key) ---------------------------
 # Measured outdoor air, against Open-Meteo's ~11 km CAMS model cell. Each pollutant

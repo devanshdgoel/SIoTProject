@@ -332,16 +332,13 @@ async function refreshEpisodes(){
 /* ---------------- the face ---------------- */
 function drawFace(expr, co2){
   const ink = {happy:'#6ee7a8', neutral:'#9fb3c6', concerned:'#f0c274',
-               alert:'#ff9a90', sleepy:'#9a8fd0', sad:'#8fb0d8'}[expr] || '#9fb3c6';
+               alert:'#ff9a90', sad:'#8fb0d8'}[expr] || '#9fb3c6';
   $('#fHead').setAttribute('stroke', ink);
   const eyes = $('#fEyes'), brows = $('#fBrows'), mouth = $('#fMouth');
   eyes.innerHTML = ''; brows.innerHTML = ''; eyes.setAttribute('fill', ink);
   mouth.setAttribute('stroke', ink); brows.setAttribute('stroke', ink);
   const ex = 16, ey = 12;
-  if(expr === 'sleepy'){
-    eyes.innerHTML = [-1,1].map(s=>`<path d="M${60+s*ex-7},${60-ey} q7,6 14,0" fill="none"
-      stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`).join('');
-  } else if(expr === 'alert'){
+  if(expr === 'alert'){
     eyes.innerHTML = [-1,1].map(s=>`<circle cx="${60+s*ex}" cy="${60-ey}" r="6.5" fill="none"
       stroke="${ink}" stroke-width="3"/>`).join('');
   } else {
@@ -446,7 +443,7 @@ async function drawPm(){
 function renderRooms(){
   if(!R){ return; }
   $('#strict').textContent = `strictness ${R.strictness.toFixed(2)}`
-    + (R.recovery_z==null ? '' : ` · recovery z ${R.recovery_z}`) + (R.quiet ? ' · quiet hours' : '');
+    + (R.recovery_z==null ? '' : ` · recovery z ${R.recovery_z}`);
   $('#strict').className = 'pill ' + (R.strictness < 0.98 ? 'warn' : 'flat');
 
   if(!R.rooms.length){ $('#rooms').innerHTML = '<span class="dim">no indoor data yet</span>'; return; }
@@ -782,8 +779,7 @@ async function refreshRooms(){
   if(lead){
     drawFace(lead.expression, lead.stale ? null : lead.co2);
     $('#petMsg').textContent = lead.message;
-    $('#petWho').textContent = `${lead.room} · ${lead.severity}`
-      + (R.quiet ? ' · quiet hours, it will report in the morning' : '');
+    $('#petWho').textContent = `${lead.room} · ${lead.severity}`;
     $('#petBasis').textContent = lead.learned
       ? 'speaking from this room’s own measured numbers'
       : 'still on published defaults — needs more decays';

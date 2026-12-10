@@ -932,7 +932,7 @@ def cmd_analyse(args, db):
         print(out["skipped"] + " - nothing done here")
         return
     print(f"scored {out['scored']} past forecasts | strictness {out['strictness']} "
-          f"(recovery z={out['recovery_z']}) | quiet hours={out['quiet']}")
+          f"(recovery z={out['recovery_z']})")
     for name, fit in out["fits"].items():
         extra = " ".join(f"{k}={v}" for k, v in fit.items()
                          if k in ("c_out", "lambda_sealed", "lambda_open",

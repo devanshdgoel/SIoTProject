@@ -22,15 +22,12 @@ noisy ring reading cannot swing a recommendation.
 
 import json
 import time
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
 from analysis import episodes, features
 from analysis.room_model import RoomModel, learn, rooms
-from config import settings
 
 MODULE = "analysis_human"
 
@@ -43,14 +40,7 @@ COLD_C = 8.0             # below this outdoors, a long open window is not realis
 PURGE_MIN = 10
 STALE_S = 900            # no indoor reading for this long and the pet admits it
 HORIZONS_S = (1800, 7200)
-QUIET_START, QUIET_END = 23, 7
 STRICTNESS_K, STRICTNESS_CLAMP = 0.1, 0.15
-
-
-def quiet_now(now, tz=None):
-    """True during the hours when a nudge would wake the user rather than help them."""
-    local = datetime.fromtimestamp(now, ZoneInfo(tz or settings.USER_TZ))
-    return local.hour >= QUIET_START or local.hour < QUIET_END
 
 
 def strictness(db, now, days=30):
@@ -135,8 +125,6 @@ def decide(s):
     """State -> (expression, message, severity). Pure, so it is testable without data."""
     if s.get("stale"):
         return "sad", _fit(f"the {s['room']} sensor has gone quiet"), "info"
-    if s.get("quiet"):
-        return "sleepy", f"quiet hours - back at {QUIET_END}am", "info"
 
     co2 = s["co2"]
     warn = THRESH["warn"] * s.get("strictness", 1.0)
@@ -192,13 +180,26 @@ def room_state(db, location, model, now, strict):
     return state
 
 
-def active_room(db, names, quiet):
-    """Which room the pet should be speaking about: the bedroom overnight, else the desk."""
-    if not names:
+def active_room(states, names):
+    """Which room the pet should be speaking about.
+
+    This used to be a clock: the bedroom between 23:00 and 07:00, the desk the rest
+    of the time. The clock was wrong in both directions. It pointed at an empty
+    bedroom whenever a night was spent elsewhere, and it ignored a bedroom that was
+    filling up at 22:30 because the hour had not arrived yet.
+
+    The rooms themselves say it better. A room whose CO2 is climbing has someone in
+    it, whatever the hour, so an occupied room wins. Two occupied rooms, or none,
+    and the worse air wins, because that is the one there is something to say about.
+    A room whose sensor has gone silent is passed over unless every room has, in
+    which case the pet should be reporting the silence.
+    """
+    live = [n for n in names if not states[n].get("stale")]
+    pool = live or names
+    if not pool:
         return None
-    if quiet and "bedroom" in names:
-        return "bedroom"
-    return "desk" if "desk" in names else names[0]
+    occupied = [n for n in pool if states[n].get("occupied")]
+    return max(occupied or pool, key=lambda n: states[n].get("co2") or 0.0)
 
 
 def forecast_rows(model, state, now, prior=None):
@@ -253,10 +254,9 @@ def _run(db, now=None, relearn_days=14):
     now = int(time.time()) if now is None else int(now)
     t0 = time.time()
     scored = db.score_due(now)
-    quiet = quiet_now(now)
     strict, recovery_z = strictness(db, now)
     names = rooms(db)
-    out = {"scored": scored, "quiet": quiet, "strictness": round(strict, 3),
+    out = {"scored": scored, "strictness": round(strict, 3),
            "recovery_z": recovery_z, "rooms": {}, "fits": {}}
 
     models, states = {}, {}
@@ -286,12 +286,12 @@ def _run(db, now=None, relearn_days=14):
     except Exception as exc:                                  # noqa: BLE001
         out["episodes"] = {"error": f"{type(exc).__name__}: {exc}"}
 
-    focus = active_room(db, names, quiet)
+    focus = active_room(states, names)
     if focus is None:
         db.log_analysis_run(MODULE, t0, (time.time() - t0) * 1000, "ok", 0, "no rooms yet")
         return out
 
-    state = dict(states[focus], quiet=quiet)
+    state = states[focus]
     expression, message, severity = decide(state)
     out["decision"] = {"room": focus, "expression": expression, "message": message,
                        "severity": severity, "basis": models[focus].describe()}

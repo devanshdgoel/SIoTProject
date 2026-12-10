@@ -74,7 +74,6 @@ static const FaceParams F_HAPPY     = {0.85f, 0.65f,  0.0f, 0.1f,  1.00f, 0.15f,
 static const FaceParams F_CONCERNED = {1.00f, 0.00f, -0.7f, 0.3f, -0.45f, 0.00f,  0.2f, 4.5f};
 static const FaceParams F_SAD       = {0.80f, 0.00f, -1.0f, 0.1f, -1.00f, 0.00f,  0.5f, 4.0f};
 static const FaceParams F_ALERT     = {1.00f, 0.00f,  0.2f, 1.0f, -0.10f, 0.70f, -0.3f, 3.5f};
-static const FaceParams F_SLEEPY    = {0.18f, 0.30f, -0.3f, 0.0f, -0.10f, 0.00f,  0.4f, 4.0f};
 // Petting. Eyes nearly shut the way a dog's go when it is enjoying something, the
 // grin as wide as the mouth allows, and the gaze tipped up at whoever is doing it.
 static const FaceParams F_EXCITED   = {0.45f, 0.95f,  0.3f, 0.6f,  1.00f, 0.55f, -1.0f, 5.5f};
@@ -106,7 +105,6 @@ static const FaceParams &faceFor(const char *expr) {
   if (!strcmp(expr, "concerned"))       return F_CONCERNED;
   if (!strcmp(expr, "sad"))             return F_SAD;
   if (!strcmp(expr, "alert"))           return F_ALERT;
-  if (!strcmp(expr, "sleepy"))          return F_SLEEPY;
   if (!strcmp(expr, "excited"))         return F_EXCITED;
   return F_NEUTRAL;
 }
