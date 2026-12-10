@@ -1215,7 +1215,9 @@ function wirePet(){
     el('petActionMsg').textContent = 'pushing…';
     const r = await post('/api/display', {expression: el('expr').value, message: msg});
     el('petActionMsg').textContent = r && r.ok
-      ? 'pushed — the node picks it up on its next reading'
+      ? `pushed by hand — the node shows it within about ${r.node_wait_s||120}s `
+        + `(it is answered on its next upload, not pushed to), and the analysis `
+        + `leaves it alone for ${r.holds_for_s||180}s`
       : 'rejected: ' + ((r && r.error) || 'unknown');
     await refreshPet();
   };

@@ -205,6 +205,54 @@ def test_the_pet_speaks_about_the_room_someone_is_in():
     assert analysis_human.active_room({}, []) is None
 
 
+def test_a_hand_pushed_face_survives_long_enough_to_reach_the_node(db):
+    """The push-to-node button did nothing visible, and this is why.
+
+    The node is answered, not pushed to: a face reaches the OLED only on the
+    node's next upload, after the collector's next drain, so nothing can get
+    there before about two minutes on a 60-second window. Meanwhile
+    latest_display() is newest-row-wins, so the next analysis pass wrote a
+    'live' row straight over the top. Every one of the twelve faces ever pushed
+    was superseded within 34 seconds - always before the node had asked for it.
+    """
+    now = simulate(db, days=3) - 60
+    db.set_display("happy", "hardware test", mode="test")
+    # set_display stamps wall-clock time; this pass runs at the simulated `now`,
+    # so the row is restamped into that era rather than three days in the future.
+    with db.conn() as c:
+        c.execute("UPDATE display_log SET ts=? WHERE mode='test'", (now - 5,))
+
+    out = analysis_human.run(db, now=now)
+    assert out["display_held"] > 0, "the analysis overwrote a face just pushed by hand"
+    assert not out.get("display_changed")
+    still = db.latest_display()
+    assert (still["expression"], still["mode"]) == ("happy", "test")
+
+    # The hold expires on its own; nothing has to clear it. Rewinding the row is
+    # how the test ages it without sleeping.
+    with db.conn() as c:
+        c.execute("UPDATE display_log SET ts = ts - ? WHERE mode='test'",
+                  (analysis_human.TEST_HOLD_S + 1,))
+    out = analysis_human.run(db, now=now)
+    assert not out.get("display_held")
+    assert db.latest_display()["mode"] == "live", "the analysis never took the screen back"
+
+
+def test_the_hold_only_protects_a_face_a_person_pushed():
+    """A 'live' row is the analysis's own and may be replaced at once; only a
+    hand-pushed one is held, and only while it is fresh."""
+    H = analysis_human.TEST_HOLD_S
+    assert analysis_human.held_test_face(None, 1000) == 0
+    assert analysis_human.held_test_face({"mode": "live", "ts": 1000}, 1000) == 0
+    assert analysis_human.held_test_face({"mode": "test", "ts": 1000}, 1000) == H
+    assert analysis_human.held_test_face({"mode": "test", "ts": 1000}, 1000 + H - 1) == 1
+    assert analysis_human.held_test_face({"mode": "test", "ts": 1000}, 1000 + H) == 0
+    assert analysis_human.held_test_face({"mode": "test", "ts": 1000}, 9999) == 0
+    # A row stamped after the pass means the pass is replaying history, not live:
+    # today's hand-pushed face must not suppress last week's decision.
+    assert analysis_human.held_test_face({"mode": "test", "ts": 9999}, 1000) == 0
+
+
 def test_poor_recovery_makes_the_pet_stricter(db):
     """The threshold moves, the physics does not: a low recovery score only means the
     cost of a stuffy room is higher tonight."""

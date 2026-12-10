@@ -39,6 +39,22 @@ PM25_PURGE = 25.0        # above this, prefer a short purge to a long open windo
 COLD_C = 8.0             # below this outdoors, a long open window is not realistic
 PURGE_MIN = 10
 STALE_S = 900            # no indoor reading for this long and the pet admits it
+
+# How long a face pushed by hand from the dashboard outranks the analysis.
+#
+# It has to beat the whole handover, because the node is not pushed to - it is
+# answered. A face written at T sits in the database until the collector's next
+# drain() picks it up (up to SCD40_WINDOW_S), and waits there until the node's
+# next upload asks for a reply (up to another SCD40_WINDOW_S). So nothing can
+# reach the OLED before T+120s on a 60s window.
+#
+# Nothing used to protect it for any of that time. latest_display() is newest-row
+# wins, so the next analysis pass - the five-minute loop, or the "run analysis"
+# button a person naturally reaches for when the screen has not changed yet -
+# wrote a 'live' row straight over the top. Every one of the twelve faces ever
+# pushed was superseded within 34 seconds, which is well inside the two minutes
+# the node needs, so the button could not work even once.
+TEST_HOLD_S = 180
 HORIZONS_S = (1800, 7200)
 STRICTNESS_K, STRICTNESS_CLAMP = 0.1, 0.15
 
@@ -119,6 +135,24 @@ def advice(s):
     # 12min" is the literal instruction rather than a second, unrelated duration -
     # and the cost quoted beside it is the cost of holding it open that long.
     return _fit(f"open a window for {clear:.0f}min{price(open_cost)}")
+
+
+def held_test_face(previous, now):
+    """Seconds a hand-pushed face still has, or 0 if the analysis may write.
+
+    Takes the row rather than the database so the rule is testable on its own and
+    so the caller reads it only once.
+    """
+    if previous is None or previous["mode"] != "test":
+        return 0
+    age = now - previous["ts"]
+    if age < 0:
+        # The row is stamped after this pass, so the pass is not a live one - it is
+        # replaying stored history with an explicit `now`. A face someone pushes
+        # today must not suppress the write of a decision dated last week.
+        return 0
+    left = TEST_HOLD_S - age
+    return int(left) if left > 0 else 0
 
 
 def decide(s):
@@ -297,7 +331,13 @@ def _run(db, now=None, relearn_days=14):
                        "severity": severity, "basis": models[focus].describe()}
 
     previous = db.latest_display()
-    if previous is None or previous["expression"] != expression or previous["message"] != message:
+    held = held_test_face(previous, now)
+    if held:
+        # A person is standing in front of the node waiting to see something. The
+        # analysis keeps its conclusion in the returned summary either way, so
+        # nothing is lost by letting the screen finish showing what it was told.
+        out["display_held"] = held
+    elif previous is None or previous["expression"] != expression or previous["message"] != message:
         db.set_display(expression, message, task=f"{focus}:{severity}", mode="live")
         out["display_changed"] = True
 

@@ -224,9 +224,14 @@ class Database:
             return c.execute(q + " ORDER BY ts DESC LIMIT 1", args).fetchone()
 
     def latest_display(self):
-        """Newest pet display state (a Row or None): what the node should be showing."""
+        """Newest pet display state (a Row or None): what the node should be showing.
+
+        ts and mode come back too, because whoever is about to replace this row
+        needs to know whether a person put it there and how long ago. See
+        analysis_human.TEST_HOLD_S.
+        """
         with self.conn() as c:
-            return c.execute("SELECT expression, message FROM display_log "
+            return c.execute("SELECT expression, message, ts, mode FROM display_log "
                              "ORDER BY id DESC LIMIT 1").fetchone()
 
     def max_alert_ts(self):

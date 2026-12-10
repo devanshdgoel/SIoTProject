@@ -611,7 +611,13 @@ def make_handler(db, collectors):
                     # pushed by hand is recorded as pushed by hand, so it can
                     # never be counted later as something the system decided.
                     db.set_display(expr, msg, mode="test")
-                    return self._send(200, {"ok": True})
+                    # The node is answered, not pushed to: it sees this on its
+                    # next upload, after the collector's next drain. Saying so
+                    # is the difference between waiting and assuming it failed.
+                    from analysis.analysis_human import TEST_HOLD_S
+                    wait = 2 * settings.SCD40_WINDOW_S
+                    return self._send(200, {"ok": True, "node_wait_s": wait,
+                                            "holds_for_s": TEST_HOLD_S})
             except (ValueError, TypeError):
                 return self._send(400, {"error": "malformed"})
             self._send(404, {"error": "not found"})

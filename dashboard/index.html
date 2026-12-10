@@ -807,7 +807,12 @@ $('#runAnalysis').onclick = async () => {
   await post('/api/analyse', {}); refreshAll();
 };
 $('#setDisplay').onclick = async () => {
-  await post('/api/display', {expression:$('#expr').value, message:$('#msg').value||'test'});
+  const r = await post('/api/display', {expression:$('#expr').value, message:$('#msg').value||'test'});
+  // The node is answered, not pushed to, so the screen changes on its next
+  // upload rather than now. Without this line the delay reads as a dead button.
+  $('#petWho').textContent = r && r.ok
+    ? `pushed by hand - the node shows it within ~${r.node_wait_s||120}s, held ${r.holds_for_s||180}s`
+    : 'push rejected';
   refreshState();
 };
 $('#detectNow').onclick = async () => {
